@@ -1078,6 +1078,15 @@ static String buildI2CDiagnosticsJson(bool forceScan = false)
     return json;
 }
 
+// An aborted upload never reaches the response handler, and until it is aborted
+// here Update refuses to begin another one.
+static void endAbortedOta()
+{
+    if (Update.isRunning())
+        Update.abort();
+    otaInProgress = false;
+}
+
 static void scheduleReboot(uint32_t delayMs)
 {
     rebootAtMs = millis() + delayMs;
@@ -2047,8 +2056,7 @@ static void initAsyncWeb()
             {
                 // First chunk — start the update
                 otaInProgress = true;
-                // An aborted upload never reaches the response handler
-                request->onDisconnect([]() { otaInProgress = false; });
+                request->onDisconnect(endAbortedOta);
                 otaUploadFailed = false;
                 otaUploadHttpStatus = 500;
                 otaUploadError = "";
@@ -2135,8 +2143,7 @@ static void initAsyncWeb()
             if (index == 0)
             {
                 otaInProgress = true;
-                // An aborted upload never reaches the response handler
-                request->onDisconnect([]() { otaInProgress = false; });
+                request->onDisconnect(endAbortedOta);
                 otaUploadFailed = false;
                 otaUploadHttpStatus = 500;
                 otaUploadError = "";

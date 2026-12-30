@@ -112,10 +112,14 @@ class MarcduinoDispatchHostTest(unittest.TestCase):
             **{name: (REELTWO_SRC / name).read_text(encoding="utf-8") for name in SERVO_HEADERS},
             "MarcduinoPanel.h": (ROOT / "MarcduinoPanel.h").read_text(encoding="utf-8"),
             "firmware_servo_table.inc": extract(self.ino, "#define SMALL_PANEL 0x0001", "\n};\n"),
-            "firmware_stop.inc": extract(self.ino, "static void stopActiveSequences()\n{", "\n}\n"),
+            "firmware_servo_move.inc": extract(self.ino, "static bool handleImmediateServoMoveCommand(", "\n}\n"),
+            "firmware_stop.inc": extract(self.ino, "static void endDomeSequenceIfRunning()\n{", "\n}\n")
+            + extract(self.ino, "static void stopActiveSequences()\n{", "\n}\n"),
             "firmware_panel_release.inc": extract(
-                self.ino, "static uint32_t sPanelReleaseAtMs ", "cancelPanelRelease(uint32_t mask = ALL_DOME_PANELS_MASK);\n"
+                self.ino, "static uint32_t sPanelReleaseAtMs ", "cancelSlotRelease(uint32_t slots);\n"
             )
+            + extract(self.ino, "static uint32_t servoSlotsInGroups(", "\n}\n")
+            + extract(self.ino, "static void cancelSlotRelease(uint32_t slots)\n{", "\n}\n")
             + extract(self.ino, "static void schedulePanelRelease(uint32_t mask, uint32_t delayMs)\n{", "\n}\n")
             + extract(self.ino, "static void cancelPanelRelease(uint32_t mask)\n{", "\n}\n")
             + extract(self.ino, "static void releasePanelServos()\n{", "\n}\n"),
@@ -129,13 +133,15 @@ class MarcduinoDispatchHostTest(unittest.TestCase):
 
     def test_serial_lines_queue_sleep_and_sound(self) -> None:
         dome = (ROOT / "DomeSequences.h").read_text(encoding="utf-8")
-        sleep_wake = extract(self.ino, "static void runSleepWakeCommand(", "\n}\n")
-        for name in ["applySleepTransitionOutputs", "applySoftWakeOutputs"]:
-            body = extract(self.ino, f"static void {name}()\n{{", "\n}\n")
-            sleep_wake += "".join(
-                line for line in body.splitlines(keepends=True)
-                if "selectScrollTextLeft" not in line and "sMarcSound" not in line
-            )
+        sleep_wake = extract(self.ino, "static void runSleepWakeCommand(", "\n}\n") + "".join(
+            extract(self.ino, start, "\n}\n")
+            for start in [
+                "static void applySleepTransitionOutputs()\n{",
+                "static void applySoftWakeOutputs()\n{",
+                "bool enterSoftSleepMode(bool fromPeer)\n{",
+                "bool exitSoftSleepMode(bool fromPeer)\n{",
+            ]
+        )
         restart = extract(self.ino, "MARCDUINO_ACTION(ClearPrefs, #APZERO,", "}))\n") + extract(
             self.ino, "MARCDUINO_ACTION(Restart, #APRESTART,", "}))\n"
         )
@@ -150,8 +156,21 @@ class MarcduinoDispatchHostTest(unittest.TestCase):
             "firmware_uart_state.inc": extract(
                 self.ino, "struct BodyUartStats\n{", "static SerialLineReader<65> sBodyUartReader;\n"
             ),
-            "firmware_mood.inc": extract(self.ino, "static bool isMoodResetCommand(", "\n}\n")
-            + extract(self.ino, "static bool shouldDropDuplicateMoodReset(", "\n}\n"),
+            "firmware_sleep_gate.inc": "bool sSleepModeActive;\n"
+            + extract(self.ino, "static volatile bool sSleepTransitionPending;", "\n")
+            + extract(self.ino, "static bool isWakeProfileCommand(", "\n}\n")
+            + extract(self.ino, "bool shouldBlockCommandDuringSleep(", "\n}\n"),
+            "firmware_sleep_loop.inc": extract(self.ino, "    if (sSleepTransitionPending)\n    {", "\n    }\n")
+            + extract(self.ino, "    if (sWakeTransitionPending &&", "\n    }\n"),
+            "firmware_dome_begin_end.inc": extract(dome, "static void domeBeginSequence(", "\n}\n")
+            + extract(dome, "static void domeEndSequence()\n{", "\n}\n")
+            + extract(self.ino, "static void endDomeSequenceIfRunning()\n{", "\n}\n")
+            + extract(dome, "static void domeRandomDispatch()\n{", "\n}\n")
+            + extract(dome, "static void domeDiscoDispatch()\n{", "\n}\n"),
+            "firmware_mood.inc": extract(self.ino, "static char sCurrentMoodCmd[6]", "sApplyingSleepOutputs = false;\n")
+            + extract(self.ino, "static bool isMoodResetCommand(", "\n}\n")
+            + extract(self.ino, "static bool shouldDropDuplicateMoodReset(", "\n}\n")
+            + extract(self.ino, "static void setCurrentMoodCommand(", "\n}\n"),
             "firmware_queue.inc": extract(self.ino, "static bool shouldBlockCommandDuringOta(const char *cmd)\n{", "\n}\n")
             + extract(self.ingress, "struct PendingMarcduinoCommand\n{", "\n};\n")
             + extract(self.ingress, "static portMUX_TYPE sMarcduinoQueueMux", "sMarcduinoQueueFullCount = 0;\n")
@@ -165,7 +184,9 @@ class MarcduinoDispatchHostTest(unittest.TestCase):
             "firmware_numberparams.inc": self.numberparams,
             "firmware_sleep_wake.inc": sleep_wake,
             "firmware_aliases.inc": extract(dome, "MARCDUINO_ACTION(DomeSeqStop,", "}))\n")
-            + extract(dome, "MARCDUINO_ACTION(DomeSeqWave,", "}))\n"),
+            + extract(dome, "MARCDUINO_ACTION(DomeSeqWave,", "}))\n")
+            + extract(dome, "MARCDUINO_ACTION(DomeRandom,", "}))\n")
+            + extract(dome, "MARCDUINO_ACTION(DomeSeqDisco,", "}))\n"),
             "firmware_restart.inc": restart.replace("preferences.clear()", 'ran("clear")')
             .replace('DEBUG_PRINT(F("Clearing preferences. "));', "")
             .replace("reboot()", 'ran("reboot")'),

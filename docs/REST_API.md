@@ -135,7 +135,7 @@ The response also reports command and serial link health. All counters start at 
 | `body_link.uart.max_backlog` | Most bytes found waiting at once; the receive buffer holds 256 |
 | `body_link.uart.frame_errors`, `parity_errors`, `breaks` | Errors on the wire: baud mismatch, noise, disconnects |
 | `body_link.uart.fifo_overflows`, `buffer_full` | Bytes lost because the firmware read too late |
-| `loop.max_gap_ms`, `max_gap_at_ms` | Longest time between two main loop passes, and the uptime when it happened |
+| `loop.max_gap_ms`, `max_gap_at_ms` | Longest time between two main loop passes, and the uptime when it happened. Sound module start-up is not counted |
 
 A command endpoint answers HTTP 503 when the command was not accepted, for example
 because the queue is full. The command did not run; send it again.

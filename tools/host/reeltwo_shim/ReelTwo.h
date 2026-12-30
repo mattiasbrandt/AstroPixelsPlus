@@ -32,3 +32,4 @@ inline void pinMode(int, int) {}
 inline void digitalWrite(int, int) {}
 void delay(unsigned long);
 inline long random(long lo, long) { return lo; }
+inline long random(long) { return 0; }

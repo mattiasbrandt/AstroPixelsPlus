@@ -976,7 +976,8 @@ ANIMATION(domeFlutter)
 {
     DO_START()
     // phase 1 — ring sweep P1→P2→P3→P4→P7→P11→P13 (75% open)
-    DO_ONCE({ domeBeginSequence(10);
+    DO_ONCE({ cancelPanelRelease(ALL_DOME_PANELS_MASK);
+              domeBeginSequence(10);
               domeStaggerMove(ringPanels, 7, DOME_PANEL_75_OPEN, DOME_MOVE_SPEED, DOME_MOVE_SPEED); })
     DO_WAIT_MILLIS(7 * DOME_MOVE_SPEED)
     // phase 2 — pie sweep PP1→PP6 (75% open)
@@ -1177,20 +1178,6 @@ ANIMATION(domeAlarm)
 }
 
 // =============================================================================
-// Disco — delegates to :SE09 (DiscoSequence), which owns the body sound cue
-// =============================================================================
-// Disco: hand :SE09 to the command queue (drained on the main loop, not
-// re-entrantly here), bracketed by body coordination for the run.
-ANIMATION(domeDisco)
-{
-    DO_START()
-    DO_ONCE({ domeBeginSequence(46); enqueueMarcduinoCommand("dome-disco", ":SE09"); })
-    DO_WAIT_SEC(46)
-    DO_RESET({ domeEndSequence(); })
-    DO_END()
-}
-
-// =============================================================================
 // Vader — imperial march
 // =============================================================================
 ANIMATION(domeVader)
@@ -1221,6 +1208,7 @@ ANIMATION(domeRockMarch)
 {
     DO_START()
     DO_ONCE({
+        cancelPanelRelease(ALL_DOME_PANELS_MASK);
         domeBeginSequence(47);
         CommandEvent::process(F("HPA0021|47")); // all holos red flashes
         FLD.selectSequence(LogicEngineRenderer::MARCH, FLD.kRed, 0, 47);
@@ -1254,6 +1242,7 @@ ANIMATION(domeHelloThere)
 {
     DO_START()
     DO_ONCE({
+        cancelPanelRelease(ALL_DOME_PANELS_MASK);
         domeBeginSequence(4);
         FLD.selectScrollTextLeft("Hello\nThere", FLD.kDefault, 0, 10);
         RLD.selectScrollTextLeft("General Kenobi", RLD.randomColor());
@@ -1305,6 +1294,7 @@ ANIMATION(domeResetAll)
 {
     DO_START()
     DO_ONCE({
+        cancelPanelRelease(ALL_DOME_PANELS_MASK);
         domeBeginSequence(4);
         // close all 13 panels — PP3 included so :OPP3 doesn't leave it stranded.
         // Original fired them simultaneously (no wait), so no stagger here.
@@ -1411,8 +1401,8 @@ ANIMATION(domeCantina)
 // Each underlying :SE sequence routes its own body sound via sendBodyCommand().
 // Do NOT wrap this in domeBeginSequence() — that would double-coordinate the body.
 // =============================================================================
-// Random — picks one sequence from the standard pool and QUEUES it (drained on
-// the main loop) rather than calling processCommand() re-entrantly. Each
+// Random — picks one sequence from the standard pool and hands it off through
+// dome_pendingCommand, ahead of anything queued later (such as a stop). Each
 // underlying :SE routes its own body sound, so this is NOT wrapped in
 // domeBeginSequence(). Called directly from the DM:RANDOM handler.
 static void domeRandomDispatch()
@@ -1435,7 +1425,15 @@ static void domeRandomDispatch()
         "$720",   // YodaClearMind
     };
     static const uint8_t count = sizeof(sequences) / sizeof(sequences[0]);
-    enqueueMarcduinoCommand("dome-random", sequences[random(count)]);
+    dome_pendingCommand = sequences[random(count)];
+}
+
+// :SE09 bracketed by body coordination, which its DO_RESET ends.
+static void domeDiscoDispatch()
+{
+    if (dome_seqRunning) return;
+    domeBeginSequence(46);
+    dome_pendingCommand = ":SE09";
 }
 
 // =============================================================================
@@ -1469,7 +1467,7 @@ MARCDUINO_ACTION(DomeOverload,  DM:OVERLOAD,    ({ if (!dome_seqRunning) dome_pe
 MARCDUINO_ACTION(DomeBloom,     DM:BLOOM,       ({ if (!dome_seqRunning) dome_pendingAnim = Animation_domeBloom;      }))
 MARCDUINO_ACTION(DomeCantina,   DM:CANTINA,     ({ if (!dome_seqRunning) dome_pendingAnim = Animation_domeCantina;    }))
 MARCDUINO_ACTION(DomeAlarm,     DM:ALARM,       ({ if (!dome_seqRunning) dome_pendingAnim = Animation_domeAlarm;      }))
-MARCDUINO_ACTION(DomeSeqDisco,  DM:DISCO,       ({ if (!dome_seqRunning) dome_pendingAnim = Animation_domeDisco;      }))
+MARCDUINO_ACTION(DomeSeqDisco,  DM:DISCO,       ({ domeDiscoDispatch(); }))
 MARCDUINO_ACTION(DomeRockMarch, DM:ROCKMARCH,   ({ if (!dome_seqRunning) dome_pendingAnim = Animation_domeRockMarch;  }))
 MARCDUINO_ACTION(DomeRandom,    DM:RANDOM,      ({ domeRandomDispatch(); }))
 MARCDUINO_ACTION(DomeVader,     DM:VADER,       ({ if (!dome_seqRunning) dome_pendingAnim = Animation_domeVader;      }))

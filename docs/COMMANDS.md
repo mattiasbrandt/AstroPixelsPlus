@@ -476,7 +476,7 @@ $42\r    → Play track 42
 
 | Command | Name | Description |
 |---------|------|-------------|
-| `:SE00\r` | Stop | Stop all sequences. Panels finish the move they are making, then servo power is released after 2 s; open panels are not closed (use `:CL00`) |
+| `:SE00\r` | Stop | Stop all sequences. Panels hold where they are, then servo power is released after 2 s; open panels are not closed (use `:CL00`) |
 | `:SE01\r` | Scream | Full scream sequence |
 | `:SE02\r` | Wave | Panel wave |
 | `:SE03\r` | Smirk Wave | Smirk wave combo |

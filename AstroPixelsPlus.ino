@@ -551,12 +551,13 @@ static void holoConfigLoad()
 
 // Panel servo auto-release — cut PWM after a close sequence so a stalled/
 // misconnected servo cannot grind indefinitely against its mechanical stop.
-// sPanelReleaseMask tracks which groups are pending; only those servos are cut,
-// so an open panel in a different group is never disturbed by another group's close.
+// sPanelReleaseSlots has one bit per pending servo slot. Group bits would not do:
+// a panel is in two groups (its own and its size), so clearing one would not spare it.
 static uint32_t sPanelReleaseAtMs   = 0;
-static uint32_t sPanelReleaseMask   = 0;
+static uint32_t sPanelReleaseSlots  = 0;
 static void schedulePanelRelease(uint32_t mask, uint32_t delayMs = 1500);
 static void cancelPanelRelease(uint32_t mask = ALL_DOME_PANELS_MASK);
+static void cancelSlotRelease(uint32_t slots);
 static void loadPersistedPanelCalibration();
 static void domeApplyDisabledPanelOverlay();
 static void domeReloadPanelRoutingWithDisabledOverlay();
@@ -723,9 +724,7 @@ static bool handleImmediateServoMoveCommand(const char *source, const char *cmd)
     }
 
     uint16_t slot = (uint16_t)args[0];
-    uint32_t group = servoDispatch.getGroup(slot);
-    if (group != 0)
-        cancelPanelRelease(group);
+    cancelSlotRelease(1UL << slot);
 
     if (argcount == 2)
     {
@@ -826,6 +825,7 @@ static uint32_t sMaxLoopGapAtMs = 0;
 static uint32_t sLastMoodResetMs = 0;
 static char sLastMoodResetCmd[6] = "";
 static char sCurrentMoodCmd[6] = "";
+static bool sApplyingSleepOutputs = false;
 static char sCurrentVisualPreset[24] = "";
 static char sLastVisualPresetCmd[32] = "";
 static uint32_t sVisualPresetApplyCount = 0;
@@ -911,7 +911,8 @@ static bool shouldDropDuplicateMoodReset(const char *cmd)
 
 static void setCurrentMoodCommand(const char *cmd)
 {
-    if (!isMoodResetCommand(cmd))
+    // Sleep borrows :SE10 for its outputs; the droid's mood is what wake restores.
+    if (sApplyingSleepOutputs || !isMoodResetCommand(cmd))
         return;
     strlcpy(sCurrentMoodCmd, cmd, sizeof(sCurrentMoodCmd));
     preferences.putString("cmood", cmd);
@@ -938,6 +939,9 @@ static void dispatchPendingDomeAnimation()
         const char *cmd = dome_pendingCommand;
         dome_pendingCommand = nullptr;
         Marcduino::processCommand(player, cmd);
+        // Start it now, or a command drained on the next pass would replace it.
+        if (player.hasUnstartedAnimation())
+            player.animate();
         return;
     }
     if (dome_pendingAnim != nullptr && !dome_seqRunning)
@@ -953,14 +957,26 @@ static bool shouldBlockCommandDuringOta(const char *cmd);
 #define MARCDUINO_INGRESS_IMPLEMENTATION
 #include "MarcduinoIngress.h"
 
-// Handler for :SE00. Moves already under way finish, then the servos are released.
+static void endDomeSequenceIfRunning()
+{
+    if (dome_seqRunning)
+        domeEndSequence();
+}
+
+// Handler for :SE00. Panels hold where they are, then the servos are released.
 static void stopActiveSequences()
 {
     servoSequencer.stop();
-    // Normally cleared by the sequence's DO_RESET, which ReelTwo skips when the
+    // Drops moves in progress and those still waiting on a start delay. The
+    // PCA9685 keeps sending the last pulse until the release below.
+    for (uint16_t i = 0; i < servoDispatch.getNumServos(); i++)
+    {
+        if (servoDispatch.getGroup(i) & ALL_DOME_PANELS_MASK)
+            servoDispatch.disable(i);
+    }
+    // Normally done by the sequence's DO_RESET, which ReelTwo skips when the
     // sequence is pre-empted right after a DO_WHILE jump.
-    if (dome_seqRunning)
-        domeEndSequence();
+    endDomeSequenceIfRunning();
     cancelPanelRelease();
     schedulePanelRelease(ALL_DOME_PANELS_MASK, 2000);
 }
@@ -1989,7 +2005,9 @@ static void runSleepWakeCommand(const char *cmd)
 
 static void applySleepTransitionOutputs()
 {
+    sApplyingSleepOutputs = true;
     runSleepWakeCommand(":SE10");
+    sApplyingSleepOutputs = false;
     runSleepWakeCommand("*ST00");
     FLD.selectScrollTextLeft("GOING TO SLEEP...", LogicEngineRenderer::kBlue, kStatusScrollSpeedScale, 6);
     RLD.selectScrollTextLeft("GOING TO SLEEP...", LogicEngineRenderer::kBlue, kStatusScrollSpeedScale, 6);
@@ -1998,7 +2016,8 @@ static void applySleepTransitionOutputs()
 static void applySoftWakeOutputs()
 {
     sMarcSound.resumeRandomInSeconds(2);
-    runSleepWakeCommand(":SE14");
+    // The mood from before sleep, or one chosen while asleep or waking up.
+    runSleepWakeCommand(sCurrentMoodCmd[0] != '\0' ? sCurrentMoodCmd : ":SE14");
     runSleepWakeCommand("@0P1");
 }
 
@@ -2056,7 +2075,7 @@ static void releasePanelServos()
 {
     for (uint16_t i = 0; i < servoDispatch.getNumServos(); i++)
     {
-        if (servoDispatch.getGroup(i) & sPanelReleaseMask)
+        if (sPanelReleaseSlots & (1UL << i))
         {
             uint8_t pin = servoDispatch.getPin(i);
 #ifndef USE_I2C_ADDRESS
@@ -2069,31 +2088,48 @@ static void releasePanelServos()
             servoDispatch.disable(i);
         }
     }
-    sPanelReleaseMask = 0;
+    sPanelReleaseSlots = 0;
     DEBUG_PRINTLN(F("[Panel] Auto-release: servo PWM cut after close"));
+}
+
+static uint32_t servoSlotsInGroups(uint32_t mask)
+{
+    uint32_t slots = 0;
+    for (uint16_t i = 0; i < servoDispatch.getNumServos(); i++)
+    {
+        if (servoDispatch.getGroup(i) & mask)
+            slots |= 1UL << i;
+    }
+    return slots;
 }
 
 static void schedulePanelRelease(uint32_t mask, uint32_t delayMs)
 {
-    sPanelReleaseMask |= mask;
+    sPanelReleaseSlots |= servoSlotsInGroups(mask);
     uint32_t newDeadline = millis() + delayMs;
     // Never shorten an existing deadline — a slow-close in progress needs its full time.
     if (sPanelReleaseAtMs == 0 || (int32_t)(newDeadline - sPanelReleaseAtMs) > 0)
         sPanelReleaseAtMs = newDeadline;
 }
 
+static void cancelSlotRelease(uint32_t slots)
+{
+    sPanelReleaseSlots &= ~slots;
+    if (sPanelReleaseSlots == 0)
+        sPanelReleaseAtMs = 0;
+}
+
 static void cancelPanelRelease(uint32_t mask)
 {
-    sPanelReleaseMask &= ~mask;
-    if (sPanelReleaseMask == 0)
-        sPanelReleaseAtMs = 0;
+    cancelSlotRelease(servoSlotsInGroups(mask));
 }
 
 ////////////////
 
+static uint32_t sLastLoopMs = 0;
+
 static void trackLoopGap()
 {
-    static uint32_t sLastLoopMs = 0;
     uint32_t now = millis();
     if (sLastLoopMs != 0 && now - sLastLoopMs > sMaxLoopGapMs)
     {
@@ -2180,6 +2216,9 @@ void mainLoop()
                 sSoundInitAtMs = millis() + 1000;
             }
         }
+        // Module start-up blocks for seconds by design; counting it would hide
+        // every later stall.
+        sLastLoopMs = 0;
     }
 
     sMarcSound.idle();

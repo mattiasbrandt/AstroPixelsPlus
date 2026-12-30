@@ -40,7 +40,12 @@ void delay(unsigned long ms)
 #define portEXIT_CRITICAL(m)
 
 struct LogCaptureStub { void printf(const char *, ...) {} void println(const char *) {} } logCapture;
-struct PreferencesStub { bool getBool(const char *, bool fallback) { return fallback; } } preferences;
+struct PreferencesStub
+{
+    int moodWrites = 0;
+    bool getBool(const char *, bool fallback) { return fallback; }
+    void putString(const char *, const char *) { moodWrites++; }
+} preferences;
 struct FakeSerial
 {
     std::string in;
@@ -50,14 +55,23 @@ struct FakeSerial
 } Serial, COMMAND_SERIAL;
 
 static bool otaInProgress = false;
-static bool sSleepModeActive = false;
 static bool sSuppressBodyLinkEgress = false;
 static char sLastMoodResetCmd[6] = "";
 static uint32_t sLastMoodResetMs = 0;
 static int sHeartbeats = 0;
 static void bodyLinkMarkUartHeartbeat(uint32_t) { sHeartbeats++; }
 static void bodyLinkMarkUartActivity(uint32_t) {}
-static bool shouldBlockCommandDuringSleep(const char *) { return sSleepModeActive; }
+struct LogicEngineRenderer { enum { kBlue, kGreen, LIGHTSOUT }; };
+struct FakeLogic { void selectScrollTextLeft(const char *, int, int, int) {} } FLD, RLD;
+static const int kStatusScrollSpeedScale = 4;
+static const uint32_t kSleepTransitionScrollMs = 5200;
+static uint32_t sSleepModeSinceMs;
+static uint32_t sSleepEnforceAtMs;
+static uint32_t sWakeTransitionAtMs;
+static bool sWakeTransitionPending;
+static std::vector<std::string> sToBody;
+static void sendBodyCommand(const char *cmd) { if (!sSuppressBodyLinkEgress) sToBody.push_back(cmd); }
+static void resetSequence() {}
 static bool handleImmediateServoMoveCommand(const char *, const char *) { return false; }
 static bool applyDomeVisualPresetCommand(const char *, const char *) { return false; }
 static bool applyDomeVisualAuthoringCommand(const char *, const char *) { return false; }
@@ -83,6 +97,7 @@ static IngressAnimationPlayer player(servoSequencer);
 #include "firmware_uart_state.inc"
 #include "firmware_dome_dispatch.inc"
 #include "firmware_mood.inc"
+#include "firmware_sleep_gate.inc"
 #include "firmware_queue.inc"
 #include "firmware_body_serial.inc"
 #include "firmware_numberparams.inc"
@@ -98,11 +113,24 @@ static Strings sRan;
 static void ran(const char *name) { sRan.push_back(std::string(name) + (sSuppressBodyLinkEgress ? " muted" : "")); }
 MARCDUINO_ACTION(TestStop, :SE00, ({ ran(":SE00"); }))
 MARCDUINO_ACTION(TestWave, :SE02, ({ ran(":SE02"); }))
-MARCDUINO_ACTION(TestQuiet, :SE10, ({ ran(":SE10"); }))
-MARCDUINO_ACTION(TestAwake, :SE14, ({ ran(":SE14"); }))
+MARCDUINO_ACTION(TestQuiet, :SE10, ({ setCurrentMoodCommand(":SE10"); ran(":SE10"); }))
+MARCDUINO_ACTION(TestFull, :SE11, ({ setCurrentMoodCommand(":SE11"); ran(":SE11"); }))
+MARCDUINO_ACTION(TestAwake, :SE14, ({ setCurrentMoodCommand(":SE14"); ran(":SE14"); }))
+MARCDUINO_ACTION(PASL, #PASL, ({ enterSoftSleepMode(true); }))
+MARCDUINO_ACTION(PAWU, #PAWU, ({ exitSoftSleepMode(true); }))
 MARCDUINO_ACTION(TestHolo, *ST00, ({ ran("*ST00"); }))
 MARCDUINO_ACTION(TestPsi, @0P1, ({ ran("@0P1"); }))
 MARCDUINO_ACTION(TestOpen, :OP, ({ ran(":OP"); }))
+#include "firmware_dome_begin_end.inc"
+// Ends like the real DiscoSequence
+MARCDUINO_ANIMATION(TestDisco, :SE09)
+{
+    DO_START()
+    DO_ONCE({ ran(":SE09"); })
+    DO_WAIT_MILLIS(45000)
+    DO_RESET({ endDomeSequenceIfRunning(); })
+    DO_END()
+}
 #include "firmware_aliases.inc"
 #include "firmware_restart.inc"
 
@@ -190,13 +218,72 @@ static void aliases()
     check("aliases run in queue order", sRan == Strings{":SE02", ":SE00", ":OP"});
 }
 
+static void handOffs()
+{
+    admit("DM:RANDOM");
+    admit(":SE00");
+    drainMarcduinoCommandQueue();
+    check("DM:RANDOM starts before a stop queued behind it", sRan == Strings{":SE02", ":SE00"});
+    sToBody.clear();
+    admit("DM:DISCO");
+    drainMarcduinoCommandQueue();
+    check("DM:DISCO keeps the body informed while :SE09 runs",
+          sRan == Strings{":SE09"} && dome_seqRunning && sToBody == Strings{"dome=seqon,46"});
+    admit(":SE00");
+    drainMarcduinoCommandQueue();
+    check("a stop ends DM:DISCO for the body too",
+          !dome_seqRunning && sToBody == Strings({"dome=seqon,46", "dome=seqoff"}));
+    // The legacy serial path hands off from mainLoop(), then the next pass drains the queue.
+    Marcduino::processCommand(player, "DM:STOP");
+    player.animate();
+    dispatchPendingDomeAnimation();
+    admit(":OP01");
+    drainMarcduinoCommandQueue();
+    check("a legacy DM:STOP is not replaced by the next command", sRan == Strings{":SE00", ":OP"});
+}
+
+// The sleep/wake part of mainLoop()
+static void loopFor(unsigned ms)
+{
+    for (; ms; ms--)
+    {
+        sNow++;
+        drainMarcduinoCommandQueue();
+        player.animate();
+#include "firmware_sleep_loop.inc"
+    }
+}
+
 static void sleepWake()
 {
-    applySleepTransitionOutputs();
-    check("sleep runs both commands without telling the body", sRan == Strings{":SE10 muted", "*ST00 muted"});
-    applySoftWakeOutputs();
-    check("wake runs both commands without telling the body",
-          sRan == Strings{":SE14 muted", "@0P1 muted"} && !sSuppressBodyLinkEgress);
+    sNow += 10000;   // past the duplicate-mood window
+    admit(":SE11");
+    loopFor(1);
+    sRan.clear();
+    sToBody.clear();
+    int writes = preferences.moodWrites;
+    admit("#PASL");
+    loopFor(6000);
+    check("sleep runs both commands and keeps the mood",
+          sRan == Strings{":SE10 muted", "*ST00 muted"} && std::string(sCurrentMoodCmd) == ":SE11"
+              && preferences.moodWrites == writes);
+    bool refused = !admit(":OP01");
+    bool stop = admit("DM:STOP");
+    loopFor(1);
+    check("asleep, a panel command is refused and DM:STOP runs", refused && stop && sRan == Strings{":SE00"});
+    admit("#PAWU");
+    loopFor(6000);
+    check("wake restores the mood without telling the body",
+          sRan == Strings{":SE11 muted", "@0P1 muted"} && sToBody.empty() && !sSuppressBodyLinkEgress);
+    enterSoftSleepMode(false);
+    loopFor(6000);
+    exitSoftSleepMode(false);
+    loopFor(1000);
+    admit(":SE10");
+    loopFor(6000);
+    check("a mood chosen while waking up is kept",
+          std::string(sCurrentMoodCmd) == ":SE10" && sRan.size() == 5 && sRan[3] == ":SE10 muted"
+              && sToBody == Strings({"#APSL", "#APWU"}));
 }
 
 static void numbers()
@@ -274,6 +361,7 @@ int main()
     lines();
     queue();
     aliases();
+    handOffs();
     sleepWake();
     numbers();
     sound();

@@ -14,7 +14,7 @@ while unifying Marcduino command ingress.
 | Body-link WiFi | UDP in `BodyLinkWiFi.h` | `marcduinoIngressAdmit(kMarcduinoIngressBodyLinkWifi, cmd)` | Heartbeat `#PAHB` is consumed by the transport and not admitted. UDP payload lines are capped at 64 bytes. |
 | WiFi Marcduino | `WifiMarcduinoReceiver` callback | `marcduinoIngressAdmit(kMarcduinoIngressWifiMarcduino, cmd)` | Optional serial pass-through (`mwifipass`) is off by default while body link is enabled. |
 | I2C slave | `I2CReceiverBase` callback when `USE_I2C_ADDRESS` is enabled | `marcduinoIngressAdmit(kMarcduinoIngressI2CSlave, cmd)` | Logs the received frame before admission. This build mode disables servo support. |
-| Internal dome sequence queue | `DomeSequences.h` | `enqueueMarcduinoCommand` | Used to avoid re-entrant `Marcduino::processCommand()` from sequence callbacks. |
+| Internal dome handoff | `DomeSequences.h` | `dome_pendingCommand` | Lets a `DM:*` handler start another command without calling `Marcduino::processCommand()` re-entrantly. Not queued: a queued command would start after a stop sent behind the original. |
 | Legacy Marcduino serial parser | `MarcduinoSerial` when body-link is disabled | ReelTwo stream handler | Bypasses the fork ingress functions and is left out of scope unless the stream callback is explicitly rewired. |
 
 ## Admission Matrix
@@ -67,7 +67,7 @@ still pre-empts a running animation, as before.
 
 A handler must not call `Marcduino::processCommand()` itself: the player advances
 past the new handler's first step, so it never runs. `DM:*` aliases such as
-`DM:WAVE` record `dome_pendingCommand` instead, handed off like `dome_pendingAnim`
+`DM:WAVE`, and `DM:RANDOM` / `DM:DISCO`, record `dome_pendingCommand` instead, handed off like `dome_pendingAnim`
 below. Sleep and wake commands are applied by `mainLoop()`, one at a time.
 
 `DM:*` handlers do not start their dome sequence; they only record

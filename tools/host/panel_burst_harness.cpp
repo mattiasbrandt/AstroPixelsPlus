@@ -59,6 +59,7 @@ ServoSequencer servoSequencer(servoDispatch);
 IngressAnimationPlayer player(servoSequencer);
 #include "firmware_panel_release.inc"
 #include "firmware_numberparams.inc"
+#include "firmware_servo_move.inc"
 #include "MarcduinoPanel.h"
 static void domeEndSequence() { dome_seqRunning = false; }
 #include "firmware_stop.inc"
@@ -219,10 +220,71 @@ static int stopEndsRunningSequence()
     run(700);                 // P1 opened at 300 ms, P2 at 600 ms
     drain({":SE00"});
     run(6000);
-    bool released = true;
-    for (int ch = 0; ch < kPanels; ch++) released = released && isReleased(ch);
-    return report(":SE00 stops a running wave and releases the servos",
-                  sDrivenOpen == std::set<int>({P1, P2}) && released && !dome_seqRunning);
+    return report(":SE00 stops a running wave", sDrivenOpen == std::set<int>({P1, P2}) && !dome_seqRunning);
+}
+
+static int stopCancelsDelayedMoves()
+{
+    settleClosed();
+    // As domeStaggerMove() schedules a wave
+    for (int ch = 0; ch < 7; ch++) servoDispatch.moveToPulse(ch, uint32_t(ch) * 150, 150, 2200);
+    run(100);
+    drain({":SE00"});
+    sDriven.clear();
+    run(1900);
+    bool held = !isReleased(P1) && sPulse[P1] > 1000 && sPulse[P1] < 2000;
+    run(200);
+    return report(":SE00 cancels delayed moves, holds a moving panel, then releases it",
+                  sDriven.empty() && held && isReleased(P1));
+}
+
+static int moveAfterStopKeepsPower()
+{
+    settleClosed();
+    drain({":OP02"});
+    run(500);
+    drain({":SE00"});
+    run(1950);
+    movePanelMaskToValue(PANEL_P2, 800);   // :MV
+    run(150);
+    return report("a :MV just before the stop's release keeps servo power", isClosed(P2) && !isReleased(P2));
+}
+
+static int releaseIsPerPanel()
+{
+    settleClosed();
+    drain({":CL00"});
+    run(1400);
+    drain({":OP02"});         // :CL00 releases its servos at 1500 ms
+    run(150);
+    bool opened = isOpen(P2) && !isReleased(P2);
+    settleClosed();
+    drain({":CL02"});
+    run(1400);
+    drain({":OP00"});
+    run(150);
+    opened = opened && isOpen(P2) && !isReleased(P2);
+    settleClosed();
+    drain({":OP01", ":OP02"});
+    run(50);
+    drain({":SE00"});         // holds both
+    run(1900);
+    handleImmediateServoMoveCommand("test", ":SM1,150,2200");
+    run(120);
+    return report("opening or moving a panel cancels its own release only",
+                  opened && isReleased(P1) && !isReleased(P2));
+}
+
+static int servoMoveArguments()
+{
+    settleClosed();
+    for (const char *cmd : {":SM1,", ":SM1,-5", ":SM1,-1,2200", ":SM1,2200x"})
+        handleImmediateServoMoveCommand("test", cmd);
+    run(500);
+    bool refused = sDriven.empty();
+    handleImmediateServoMoveCommand("test", ":SM1,150,2200");
+    run(500);
+    return report("malformed :SM is refused, a valid one moves", refused && isOpen(P2));
 }
 
 int main()
@@ -236,6 +298,10 @@ int main()
     fails += runningSequenceNotAdvanced();
     fails += stallAfterCommand();
     fails += stopEndsRunningSequence();
+    fails += stopCancelsDelayedMoves();
+    fails += moveAfterStopKeepsPower();
+    fails += releaseIsPerPanel();
+    fails += servoMoveArguments();
     printf("%d failing\n", fails);
     return fails ? 1 : 0;
 }

@@ -101,6 +101,7 @@ static bool applyPanelCalibrationToMask(uint32_t mask, bool setOpen, bool setClo
 static bool movePanelMaskToValue(uint32_t mask, uint16_t rawValue)
 {
     bool moved = false;
+    cancelPanelRelease(mask);
     for (uint16_t i = 0; i < servoDispatch.getNumServos(); i++)
     {
         uint32_t group = servoDispatch.getGroup(i);
