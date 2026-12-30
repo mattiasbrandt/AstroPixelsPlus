@@ -19,6 +19,7 @@
 
 static unsigned long sNow = 1000;
 unsigned long millis() { return sNow; }
+void delay(unsigned long) {}
 TwoWire Wire;
 
 struct LogCaptureStub
@@ -48,6 +49,7 @@ static bool dequeueMarcduinoCommand(char *source, size_t sourceSize, char *cmd, 
 
 static bool dome_seqRunning = false;
 static AnimationStep dome_pendingAnim = nullptr;
+static const char *dome_pendingCommand = nullptr;
 
 // Real firmware code.
 #include "firmware_servo_table.inc"
@@ -58,6 +60,8 @@ IngressAnimationPlayer player(servoSequencer);
 #include "firmware_panel_release.inc"
 #include "firmware_numberparams.inc"
 #include "MarcduinoPanel.h"
+static void domeEndSequence() { dome_seqRunning = false; }
+#include "firmware_stop.inc"
 #include "firmware_panel_sequences.inc"
 #include "firmware_dome_dispatch.inc"
 #include "firmware_drain.inc"
@@ -95,6 +99,11 @@ static void process()
     servoDispatch.animate();
     servoSequencer.animate();
     player.animate();
+    if (sPanelReleaseAtMs != 0 && (int32_t)(millis() - sPanelReleaseAtMs) >= 0)
+    {
+        releasePanelServos();
+        sPanelReleaseAtMs = 0;
+    }
 }
 
 static void run(unsigned ms)
@@ -196,6 +205,26 @@ static int stallAfterCommand()
     return report("210 ms loop stall after a command keeps the move", isClosed(P2) && isOpen(P3));
 }
 
+static bool isReleased(int ch)
+{
+    auto &regs = Wire.regs[0x40];
+    return (regs[LED0_OFF_L + 4 * ch] | regs[LED0_OFF_H + 4 * ch] << 8) >= 4096;
+}
+
+static int stopEndsRunningSequence()
+{
+    settleClosed();
+    dome_seqRunning = true;   // left behind by a sequence pre-empted at a DO_WHILE
+    drain({":SE52"});
+    run(700);                 // P1 opened at 300 ms, P2 at 600 ms
+    drain({":SE00"});
+    run(6000);
+    bool released = true;
+    for (int ch = 0; ch < kPanels; ch++) released = released && isReleased(ch);
+    return report(":SE00 stops a running wave and releases the servos",
+                  sDrivenOpen == std::set<int>({P1, P2}) && released && !dome_seqRunning);
+}
+
 int main()
 {
     servoDispatch.setup();
@@ -206,6 +235,7 @@ int main()
     fails += replacedSequenceNeverStarts();
     fails += runningSequenceNotAdvanced();
     fails += stallAfterCommand();
+    fails += stopEndsRunningSequence();
     printf("%d failing\n", fails);
     return fails ? 1 : 0;
 }

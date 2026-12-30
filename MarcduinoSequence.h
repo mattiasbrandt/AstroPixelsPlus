@@ -1,6 +1,9 @@
 ////////////////
 
+static void stopActiveSequences();
+
 MARCDUINO_ACTION(StopSequence, :SE00, ({
+    stopActiveSequences();
 }))
 
 ////////////////

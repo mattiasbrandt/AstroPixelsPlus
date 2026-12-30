@@ -68,6 +68,7 @@ extern bool dome_seqRunning;
 // player.animateOnce(). Lets the toggle handler pick an open/close animation
 // WITHOUT calling animateOnce() re-entrantly from inside player.animate().
 extern AnimationStep dome_pendingAnim;
+extern const char *dome_pendingCommand;
 
 // Ring-only group mask — the 7 servoed ring panels (slots 0-6). Used by
 // schedulePanelRelease()/cancelPanelRelease() so DM:LOW only releases ring servos.
@@ -1479,28 +1480,28 @@ MARCDUINO_ACTION(DomeVader,     DM:VADER,       ({ if (!dome_seqRunning) dome_pe
 // Conflicts with dome-local sequences (SCREAM, CANTINA, LEIA) get an "SE"
 // prefix to make clear they are the standard Marcduino versions.
 // =============================================================================
-MARCDUINO_ACTION(DomeSeqStop,           DM:STOP,           ({ Marcduino::processCommand(player, ":SE00"); }))
-MARCDUINO_ACTION(DomeSeqScream,         DM:SESCREAM,       ({ Marcduino::processCommand(player, ":SE01"); }))
-MARCDUINO_ACTION(DomeSeqWave,           DM:WAVE,           ({ Marcduino::processCommand(player, ":SE02"); }))
-MARCDUINO_ACTION(DomeSeqSmirkWave,      DM:SMIRKWAVE,      ({ Marcduino::processCommand(player, ":SE03"); }))
-MARCDUINO_ACTION(DomeSeqOCWave,         DM:OCWAVE,         ({ Marcduino::processCommand(player, ":SE04"); }))
-MARCDUINO_ACTION(DomeSeqBeepCantina,    DM:BEEPCANTINA,    ({ Marcduino::processCommand(player, ":SE05"); }))
-MARCDUINO_ACTION(DomeSeqShort,          DM:SHORT,          ({ Marcduino::processCommand(player, ":SE06"); }))
-MARCDUINO_ACTION(DomeSeqSecantina,      DM:SECANTINA,      ({ Marcduino::processCommand(player, ":SE07"); }))
-MARCDUINO_ACTION(DomeSeqSeleia,         DM:SELEIA,         ({ Marcduino::processCommand(player, ":SE08"); }))
-MARCDUINO_ACTION(DomeSeqScreamNoPanel,  DM:SCREAMNOPANEL,  ({ Marcduino::processCommand(player, ":SE50"); }))
-MARCDUINO_ACTION(DomeSeqScreamPanel,    DM:SCREAMPANEL,    ({ Marcduino::processCommand(player, ":SE51"); }))
-MARCDUINO_ACTION(DomeSeqWavePanel,      DM:WAVEPANEL,      ({ Marcduino::processCommand(player, ":SE52"); }))
-MARCDUINO_ACTION(DomeSeqSmirkWavePanel, DM:SMIRKWAVEPANEL, ({ Marcduino::processCommand(player, ":SE53"); }))
-MARCDUINO_ACTION(DomeSeqOpenWave,       DM:OPENWAVE,       ({ Marcduino::processCommand(player, ":SE54"); }))
-MARCDUINO_ACTION(DomeSeqMarchingAnts,   DM:MARCHINGANTS,   ({ Marcduino::processCommand(player, ":SE55"); }))
-MARCDUINO_ACTION(DomeSeqFaint,          DM:FAINT,          ({ Marcduino::processCommand(player, ":SE56"); }))
-MARCDUINO_ACTION(DomeSeqRythmic,        DM:RYTHMIC,        ({ Marcduino::processCommand(player, ":SE57"); }))
-MARCDUINO_ACTION(DomeSeqHarlemShake,    DM:HARLEMSHAKE,    ({ Marcduino::processCommand(player, "$815"); }))
-MARCDUINO_ACTION(DomeSeqGirlOnFire,     DM:GIRLONFIRE,     ({ Marcduino::processCommand(player, "$821"); }))
-MARCDUINO_ACTION(DomeSeqYoda,           DM:YODA,           ({ Marcduino::processCommand(player, "$720"); }))
+MARCDUINO_ACTION(DomeSeqStop,           DM:STOP,           ({ dome_pendingCommand = ":SE00"; }))
+MARCDUINO_ACTION(DomeSeqScream,         DM:SESCREAM,       ({ dome_pendingCommand = ":SE01"; }))
+MARCDUINO_ACTION(DomeSeqWave,           DM:WAVE,           ({ dome_pendingCommand = ":SE02"; }))
+MARCDUINO_ACTION(DomeSeqSmirkWave,      DM:SMIRKWAVE,      ({ dome_pendingCommand = ":SE03"; }))
+MARCDUINO_ACTION(DomeSeqOCWave,         DM:OCWAVE,         ({ dome_pendingCommand = ":SE04"; }))
+MARCDUINO_ACTION(DomeSeqBeepCantina,    DM:BEEPCANTINA,    ({ dome_pendingCommand = ":SE05"; }))
+MARCDUINO_ACTION(DomeSeqShort,          DM:SHORT,          ({ dome_pendingCommand = ":SE06"; }))
+MARCDUINO_ACTION(DomeSeqSecantina,      DM:SECANTINA,      ({ dome_pendingCommand = ":SE07"; }))
+MARCDUINO_ACTION(DomeSeqSeleia,         DM:SELEIA,         ({ dome_pendingCommand = ":SE08"; }))
+MARCDUINO_ACTION(DomeSeqScreamNoPanel,  DM:SCREAMNOPANEL,  ({ dome_pendingCommand = ":SE50"; }))
+MARCDUINO_ACTION(DomeSeqScreamPanel,    DM:SCREAMPANEL,    ({ dome_pendingCommand = ":SE51"; }))
+MARCDUINO_ACTION(DomeSeqWavePanel,      DM:WAVEPANEL,      ({ dome_pendingCommand = ":SE52"; }))
+MARCDUINO_ACTION(DomeSeqSmirkWavePanel, DM:SMIRKWAVEPANEL, ({ dome_pendingCommand = ":SE53"; }))
+MARCDUINO_ACTION(DomeSeqOpenWave,       DM:OPENWAVE,       ({ dome_pendingCommand = ":SE54"; }))
+MARCDUINO_ACTION(DomeSeqMarchingAnts,   DM:MARCHINGANTS,   ({ dome_pendingCommand = ":SE55"; }))
+MARCDUINO_ACTION(DomeSeqFaint,          DM:FAINT,          ({ dome_pendingCommand = ":SE56"; }))
+MARCDUINO_ACTION(DomeSeqRythmic,        DM:RYTHMIC,        ({ dome_pendingCommand = ":SE57"; }))
+MARCDUINO_ACTION(DomeSeqHarlemShake,    DM:HARLEMSHAKE,    ({ dome_pendingCommand = "$815"; }))
+MARCDUINO_ACTION(DomeSeqGirlOnFire,     DM:GIRLONFIRE,     ({ dome_pendingCommand = "$821"; }))
+MARCDUINO_ACTION(DomeSeqYoda,           DM:YODA,           ({ dome_pendingCommand = "$720"; }))
 
 // Fork-specific sequences not in Jessica's original alias list
-MARCDUINO_ACTION(DomeSeqTopPanels,      DM:TOPPANELS,      ({ Marcduino::processCommand(player, ":SE12"); }))
-MARCDUINO_ACTION(DomeSeqWiggle,         DM:WIGGLE,         ({ Marcduino::processCommand(player, ":SE16"); }))
-MARCDUINO_ACTION(DomeSeqByeBye,         DM:BYEBYE,         ({ Marcduino::processCommand(player, ":SE58"); }))
+MARCDUINO_ACTION(DomeSeqTopPanels,      DM:TOPPANELS,      ({ dome_pendingCommand = ":SE12"; }))
+MARCDUINO_ACTION(DomeSeqWiggle,         DM:WIGGLE,         ({ dome_pendingCommand = ":SE16"; }))
+MARCDUINO_ACTION(DomeSeqByeBye,         DM:BYEBYE,         ({ dome_pendingCommand = ":SE58"; }))

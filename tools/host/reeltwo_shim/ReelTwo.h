@@ -13,7 +13,7 @@ class __FlashStringHelper;
 typedef const __FlashStringHelper *PROGMEMString;
 #define SizeOfArray(a) (sizeof(a) / sizeof((a)[0]))
 unsigned long millis();
-class Stream { public: virtual ~Stream() {} virtual int available() = 0; virtual int read() = 0; virtual size_t write(const uint8_t *, size_t) { return 0; } };
+class Stream { public: virtual ~Stream() {} virtual int available() = 0; virtual int read() = 0; virtual size_t write(const uint8_t *, size_t) { return 0; } size_t write(uint8_t c) { return write(&c, 1); } size_t print(const char *s) { return write((const uint8_t *)s, strlen(s)); } };
 class HardwareSerial : public Stream {};
 
 // Arduino pieces used by ReelTwo's servo headers and MarcduinoPanel.h.
@@ -30,5 +30,5 @@ typedef uint8_t byte;
 #define OUTPUT 1
 inline void pinMode(int, int) {}
 inline void digitalWrite(int, int) {}
-inline void delay(unsigned long) {}
+void delay(unsigned long);
 inline long random(long lo, long) { return lo; }

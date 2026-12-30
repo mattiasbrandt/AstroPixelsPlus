@@ -128,6 +128,7 @@
 #include "WiringConfig.h"
 #include "DomeElementStatus.h"
 #include "MarcduinoIngress.h"
+#include "SerialLineReader.h"
 
 
 #define PREFERENCE_MARCSOUND "msound"
@@ -194,6 +195,7 @@ extern "C" esp_err_t esp_core_dump_image_check(void) __attribute__((weak));
 ////////////////////////////////
 
 #define MARC_SERIAL2_BAUD_RATE 2400
+#define BODY_LINK_BAUD_RATE 9600   // protoR2 opens its dome UART at this rate
 #define MARC_SERIAL_PASS true
 #define MARC_SERIAL_ENABLED true
 #define MARC_WIFI_ENABLED true
@@ -677,23 +679,26 @@ int32_t strtol(const char *cmd, const char **endptr)
 
 ////////////////////////////////
 
+// Parses comma-separated integers. Returns false on an empty field, a stray
+// character or more than maxcount fields; argcount then holds the fields before it.
 bool numberparams(const char *cmd, uint8_t &argcount, int32_t *args, uint8_t maxcount)
 {
     for (argcount = 0; argcount < maxcount; argcount++)
     {
-        args[argcount] = strtol(cmd, &cmd);
+        if (!isdigit(*cmd) && !(*cmd == '-' && isdigit(cmd[1])))
+            return false;
+        int32_t value = strtol(cmd, &cmd);
+        if (*cmd != '\0' && *cmd != ',')
+            return false;
+        args[argcount] = value;
         if (*cmd == '\0')
         {
             argcount++;
             return true;
         }
-        else if (*cmd != ',')
-        {
-            return false;
-        }
         cmd++;
     }
-    return true;
+    return false;
 }
 
 static bool handleImmediateServoMoveCommand(const char *source, const char *cmd)
@@ -704,7 +709,8 @@ static bool handleImmediateServoMoveCommand(const char *source, const char *cmd)
     int32_t args[5] = { 0, 0, 0, 0, 0 };
     uint8_t argcount = 0;
     const char *argstr = cmd + 3;
-    if (!numberparams(argstr, argcount, args, SizeOfArray(args)) || argcount < 2)
+    if (!numberparams(argstr, argcount, args, SizeOfArray(args)) || argcount < 2 ||
+        *std::min_element(args, args + argcount) < 0)
     {
         logCapture.printf("[CMD][%s][SM-invalid] %s\n", source ? source : "unknown", cmd);
         return true;
@@ -782,6 +788,7 @@ uint32_t sSleepModeSinceMs;
 uint32_t sSleepEnforceAtMs;
 static const uint8_t kStatusScrollSpeedScale = 4;
 static const uint32_t kSleepTransitionScrollMs = 5200;
+static volatile bool sSleepTransitionPending;
 bool sWakeTransitionPending;
 uint32_t sWakeTransitionAtMs;
 uint32_t sMinFreeHeap = 0;
@@ -797,6 +804,7 @@ static uint32_t sBodyLastSeenMs  = 0;   // millis() when last #PAHB received (0=
 static uint32_t sBodyHeartbeatRx = 0;   // count of #PAHB frames received from body
 static uint32_t sBodyLastTxMs    = 0;   // millis() of last #APHB sent
 static bool sSuppressBodyLinkEgress = false;
+static SerialLineReader<65> sBodyUartReader;
 static uint32_t sLastMoodResetMs = 0;
 static char sLastMoodResetCmd[6] = "";
 static char sCurrentMoodCmd[6] = "";
@@ -851,6 +859,9 @@ bool dome_seqRunning = false;
 // Non-blocking dome-sequence dispatch (see DomeSequences.h). Set by a DM:* handler,
 // drained once per mainLoop() via player.animateOnce() outside player.animate().
 AnimationStep dome_pendingAnim = nullptr;
+// Same handoff for a DM:* alias of another command: a handler cannot dispatch it
+// itself, because the player would then skip the new handler's first step.
+const char *dome_pendingCommand = nullptr;
 
 static bool bodyLinkConnected()
 {
@@ -897,13 +908,20 @@ static const char *currentMoodName()
     return "";
 }
 
-// Hand a pending dome sequence (recorded by a DM:* handler) to `player` so it
+// Hand a pending dome sequence or alias (recorded by a DM:* handler) to `player` so it
 // runs as DO_* steps on later animate() ticks. Must be called outside
 // player.animate() so animateOnce() is never re-entrant: from mainLoop(), and
 // from drainMarcduinoCommandQueue() between queued commands so a later command
 // in the same drain pre-empts the dome sequence instead of being overridden by it.
 static void dispatchPendingDomeAnimation()
 {
+    if (dome_pendingCommand != nullptr)
+    {
+        const char *cmd = dome_pendingCommand;
+        dome_pendingCommand = nullptr;
+        Marcduino::processCommand(player, cmd);
+        return;
+    }
     if (dome_pendingAnim != nullptr && !dome_seqRunning)
     {
         logCapture.printf("[DOME] dispatching pendingAnim\n");
@@ -913,8 +931,52 @@ static void dispatchPendingDomeAnimation()
     }
 }
 
+static bool shouldBlockCommandDuringOta(const char *cmd);
 #define MARCDUINO_INGRESS_IMPLEMENTATION
 #include "MarcduinoIngress.h"
+
+// Handler for :SE00. Moves already under way finish, then the servos are released.
+static void stopActiveSequences()
+{
+    servoSequencer.stop();
+    // Normally cleared by the sequence's DO_RESET, which ReelTwo skips when the
+    // sequence is pre-empted right after a DO_WHILE jump.
+    if (dome_seqRunning)
+        domeEndSequence();
+    cancelPanelRelease();
+    schedulePanelRelease(ALL_DOME_PANELS_MASK, 2000);
+}
+
+static bool bodyLinkPrefEnabled()
+{
+    return preferences.getBool(PREFERENCE_BODY_LINK_ENABLED, BODY_LINK_ENABLED);
+}
+
+static int defaultSerial2Baud()
+{
+    return bodyLinkPrefEnabled() ? BODY_LINK_BAUD_RATE : MARC_SERIAL2_BAUD_RATE;
+}
+
+// Pass-through would mix foreign commands into the body link protocol.
+static bool defaultSerialPassThrough()
+{
+    return MARC_SERIAL_PASS && !bodyLinkPrefEnabled();
+}
+
+static bool defaultWifiPassThrough()
+{
+    return MARC_WIFI_SERIAL_PASS && !bodyLinkPrefEnabled();
+}
+
+// One write() per line: the web task and the main loop both send on Serial2, and
+// only a single write() is atomic.
+static void writeSerial2Line(const char *cmd)
+{
+    char line[CONSOLE_BUFFER_SIZE + 1];
+    int length = snprintf(line, sizeof(line), "%s\r", cmd);
+    if (length < (int)sizeof(line))
+        COMMAND_SERIAL.write((const uint8_t *)line, length);
+}
 
 static void sendBodyCommand(const char* cmd)
 {
@@ -930,8 +992,7 @@ static void sendBodyCommand(const char* cmd)
     BodyLinkTransport transport = bodyLinkActiveTransport();
     if (transport == BODY_LINK_UART && COMMAND_SERIAL)
     {
-        COMMAND_SERIAL.print(cmd);
-        COMMAND_SERIAL.print('\r');
+        writeSerial2Line(cmd);
     }
     else if (transport == BODY_LINK_WIFI)
     {
@@ -949,43 +1010,27 @@ static void handleBodySerial()
         sBodyLinkInitDone = true;
     }
     if (!sBodyLinkEnabled) return;
-    static char sBuf[65];  // 64 data + 1 null terminator
-    static uint8_t sBufLen = 0;
+
     while (COMMAND_SERIAL.available())
     {
-        char c = (char)COMMAND_SERIAL.read();
-        if (c == '\r' || c == '\n')
+        if (!sBodyUartReader.push((char)COMMAND_SERIAL.read()))
+            continue;
+
+        const char *line = sBodyUartReader.line();
+        uint32_t now = millis();
+        if (strcmp(line, "#PAHB") == 0)
         {
-            if (sBufLen > 0)
-            {
-                sBuf[sBufLen] = '\0';
-                uint32_t now = millis();
-                if (strcmp(sBuf, "#PAHB") == 0)
-                {
-                    bodyLinkMarkUartHeartbeat(now);
-                }
-                else
-                {
-                    bodyLinkMarkUartActivity(now);
-                    marcduinoIngressAdmit(kMarcduinoIngressBodyLinkUart, sBuf);
-                    // UART bursts can contain many Marcduino frames before the
-                    // next mainLoop() pass. Pump after each complete frame so a
-                    // dense body choreography cannot fill the shared ingress queue.
-                    drainMarcduinoCommandQueue();
-                }
-                sBufLen = 0;
-            }
-        }
-        else if (sBufLen < sizeof(sBuf) - 1)
-        {
-            sBuf[sBufLen++] = c;
+            bodyLinkMarkUartHeartbeat(now);
         }
         else
         {
-            // Buffer overflow — discard and reset
-            DEBUG_PRINTLN(F("[BodyLink] Buffer overflow - command discarded"));
-            sBuf[0] = '\0';
-            sBufLen = 0;
+            bodyLinkMarkUartActivity(now);
+            // Drain first so commands queued by another transport cannot make
+            // this one overflow, and again after so a dense body burst is
+            // handled frame by frame.
+            drainMarcduinoCommandQueue();
+            marcduinoIngressAdmit(kMarcduinoIngressBodyLinkUart, line);
+            drainMarcduinoCommandQueue();
         }
     }
 }
@@ -1230,7 +1275,7 @@ void setup()
 
     if (serial2Enabled)
     {
-        COMMAND_SERIAL.begin(preferences.getInt(PREFERENCE_MARCSERIAL2, MARC_SERIAL2_BAUD_RATE), SERIAL_8N1, SERIAL2_RX_PIN, SERIAL2_TX_PIN);
+        COMMAND_SERIAL.begin(preferences.getInt(PREFERENCE_MARCSERIAL2, defaultSerial2Baud()), SERIAL_8N1, SERIAL2_RX_PIN, SERIAL2_TX_PIN);
         if (bodyLinkEnabled)
         {
             // Body link enabled — disable Reeltwo stream handling to prevent race conditions
@@ -1447,9 +1492,9 @@ void setup()
                                                     {
                 printf("cmd: %s\n", cmd);
                 marcduinoIngressAdmit(kMarcduinoIngressWifiMarcduino, cmd);
-                if (preferences.getBool(PREFERENCE_MARCWIFI_SERIAL_PASS, MARC_WIFI_SERIAL_PASS))
+                if (preferences.getBool(PREFERENCE_MARCWIFI_SERIAL_PASS, defaultWifiPassThrough()))
                 {
-                    COMMAND_SERIAL.print(cmd); COMMAND_SERIAL.print('\r');
+                    writeSerial2Line(cmd);
                 } });
         }
 #endif
@@ -1640,15 +1685,20 @@ MARCDUINO_ACTION(RemoteUnpair, #APUNPAIR, ({
 ////////////////
 
 MARCDUINO_ACTION(ClearPrefs, #APZERO, ({
-                     preferences.clear();
-                     DEBUG_PRINT(F("Clearing preferences. "));
-                     reboot();
+                     // Handlers match by prefix: a garbled line must not wipe settings
+                     if (*Marcduino::getCommand() == '\0')
+                     {
+                         preferences.clear();
+                         DEBUG_PRINT(F("Clearing preferences. "));
+                         reboot();
+                     }
                  }))
 
 ////////////////
 
 MARCDUINO_ACTION(Restart, #APRESTART, ({
-                     reboot();
+                     if (*Marcduino::getCommand() == '\0')
+                         reboot();
                  }))
 
 ////////////////
@@ -1719,8 +1769,7 @@ static void DisconnectRemote()
 
 ////////////////
 
-static unsigned sPos;
-static char sBuffer[CONSOLE_BUFFER_SIZE];
+static SerialLineReader<CONSOLE_BUFFER_SIZE> sUsbReader;
 
 static bool isCalibrationPanelServoGroup(uint32_t group)
 {
@@ -1854,7 +1903,18 @@ bool shouldBlockCommandDuringSleep(const char *cmd)
     // they must halt a grinding or runaway sequence even during sleep.
     // Individual group closes (:CL01-:CL12) remain blocked intentionally.
     if (strcmp(cmd, ":SE00") == 0 || strcmp(cmd, ":CL00") == 0) return false;
+    if (strcmp(cmd, "DM:STOP") == 0) return false;
     return true;
+}
+
+// #AP commands change settings or restart, which would cut an upload short.
+static bool shouldBlockCommandDuringOta(const char *cmd)
+{
+#ifdef USE_WIFI
+    return otaInProgress && strncmp(cmd, "#AP", 3) == 0;
+#else
+    return false;
+#endif
 }
 
 static void applySoftSleepOutputs()
@@ -1875,11 +1935,32 @@ static void applySoftSleepOutputs()
     topHolo.off();
 }
 
+// Run a command to its first step right away. Only for mainLoop(), outside
+// player.animate(): two bare processCommand() calls in a row leave only the second.
+// Body egress is muted because #APSL/#APWU already tell the body about the change.
+static void runSleepWakeCommand(const char *cmd)
+{
+    bool previousSuppressBodyLinkEgress = sSuppressBodyLinkEgress;
+    sSuppressBodyLinkEgress = true;
+    Marcduino::processCommand(player, cmd);
+    if (player.hasUnstartedAnimation())
+        player.animate();
+    sSuppressBodyLinkEgress = previousSuppressBodyLinkEgress;
+}
+
+static void applySleepTransitionOutputs()
+{
+    runSleepWakeCommand(":SE10");
+    runSleepWakeCommand("*ST00");
+    FLD.selectScrollTextLeft("GOING TO SLEEP...", LogicEngineRenderer::kBlue, kStatusScrollSpeedScale, 6);
+    RLD.selectScrollTextLeft("GOING TO SLEEP...", LogicEngineRenderer::kBlue, kStatusScrollSpeedScale, 6);
+}
+
 static void applySoftWakeOutputs()
 {
     sMarcSound.resumeRandomInSeconds(2);
-    Marcduino::processCommand(player, ":SE14");
-    Marcduino::processCommand(player, "@0P1");
+    runSleepWakeCommand(":SE14");
+    runSleepWakeCommand("@0P1");
 }
 
 bool enterSoftSleepMode(bool fromPeer)
@@ -1888,10 +1969,8 @@ bool enterSoftSleepMode(bool fromPeer)
 
     sWakeTransitionPending = false;
     sWakeTransitionAtMs = 0;
-    Marcduino::processCommand(player, ":SE10");
-    Marcduino::processCommand(player, "*ST00");
-    FLD.selectScrollTextLeft("GOING TO SLEEP...", LogicEngineRenderer::kBlue, kStatusScrollSpeedScale, 6);
-    RLD.selectScrollTextLeft("GOING TO SLEEP...", LogicEngineRenderer::kBlue, kStatusScrollSpeedScale, 6);
+    // Applied by mainLoop(): this runs on the web task or inside a player step.
+    sSleepTransitionPending = true;
 
     sSleepModeActive = true;
     sSleepModeSinceMs = millis();
@@ -1906,6 +1985,7 @@ bool exitSoftSleepMode(bool fromPeer)
 {
     if (!sSleepModeActive) return false;
 
+    sSleepTransitionPending = false;
     sSleepEnforceAtMs = 0;
     FLD.selectScrollTextLeft("WAKING UP...", LogicEngineRenderer::kGreen, kStatusScrollSpeedScale, 6);
     RLD.selectScrollTextLeft("WAKING UP...", LogicEngineRenderer::kGreen, kStatusScrollSpeedScale, 6);
@@ -1986,6 +2066,12 @@ void mainLoop()
     bodyLinkWiFiRx();
     handleBodyLinkHeartbeat();
 
+    if (sSleepTransitionPending)
+    {
+        sSleepTransitionPending = false;
+        applySleepTransitionOutputs();
+    }
+
     if (sSleepModeActive && sSleepEnforceAtMs != 0 && (int32_t)(millis() - sSleepEnforceAtMs) >= 0)
     {
         applySoftSleepOutputs();
@@ -2050,26 +2136,11 @@ void mainLoop()
 #endif
 
 
-    if (Serial.available())
+    if (Serial.available() && sUsbReader.push((char)Serial.read()))
     {
-
-        int ch = Serial.read();
-        // ================================================================
-        if (preferences.getBool(PREFERENCE_MARCSERIAL_PASS, MARC_SERIAL_PASS))
-        {
-            COMMAND_SERIAL.write(ch); // send it out COMMAND_SERIAL
-        }
-        // ================================================================
-        if (ch == 0x0A || ch == 0x0D)
-        {
-            marcduinoIngressAdmit(kMarcduinoIngressUsbSerial, sBuffer);
-            sPos = 0;
-        }
-        else if (sPos < SizeOfArray(sBuffer) - 1)
-        {
-            sBuffer[sPos++] = ch;
-            sBuffer[sPos] = '\0';
-        }
+        if (preferences.getBool(PREFERENCE_MARCSERIAL_PASS, defaultSerialPassThrough()))
+            writeSerial2Line(sUsbReader.line());
+        marcduinoIngressAdmit(kMarcduinoIngressUsbSerial, sUsbReader.line());
     }
 }
 ////////////////
@@ -2079,6 +2150,9 @@ void eventLoopTask(void *)
 {
     for (;;)
     {
+#ifdef USE_WIFI_WEB
+        asyncWebPollReboot();
+#endif
         if (wifiActive)
         {
 #ifdef USE_WIFI_WEB

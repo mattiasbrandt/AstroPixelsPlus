@@ -100,8 +100,8 @@ static uint32_t lastLogCount = 0;
 // Broadcast timers
 static uint32_t lastStateBroadcast = 0;
 static uint32_t lastHealthBroadcast = 0;
-static bool rebootScheduled = false;
-static uint32_t rebootAtMs = 0;
+static volatile bool rebootScheduled = false;
+static volatile uint32_t rebootAtMs = 0;
 static bool otaUploadFailed = false;
 static int otaUploadHttpStatus = 500;
 static String otaUploadError;
@@ -213,6 +213,14 @@ static bool validateMarcduinoCmd(AsyncWebServerRequest *request, const String &c
 }
 
 // Return true (and send 423) if the command should be blocked while in sleep mode.
+// Queue a command, or answer 503 so the sender does not take it as done.
+static bool admitWebCommand(AsyncWebServerRequest *request, const char *cmd)
+{
+    if (marcduinoIngressAdmit(kMarcduinoIngressWebApi, cmd)) return true;
+    request->send(503, "application/json", "{\"error\":\"command not accepted, retry\"}");
+    return false;
+}
+
 static bool guardSleep(AsyncWebServerRequest *request, const char *cmd)
 {
     if (shouldBlockCommandDuringSleep(cmd))
@@ -259,10 +267,10 @@ static bool defaultBoolForPrefKey(const String &key)
     if (key == "ap") return WIFI_ACCESS_POINT;
     if (key == "remote") return REMOTE_ENABLED;
     if (key == "msoundlocal") return MARC_SOUND_LOCAL_ENABLED;
-    if (key == "mserialpass") return MARC_SERIAL_PASS;
+    if (key == "mserialpass") return defaultSerialPassThrough();
     if (key == "mserial") return MARC_SERIAL_ENABLED;
     if (key == "mwifi") return MARC_WIFI_ENABLED;
-    if (key == "mwifipass") return MARC_WIFI_SERIAL_PASS;
+    if (key == "mwifipass") return defaultWifiPassThrough();
     if (key == "mbodylink") return BODY_LINK_ENABLED;
     if (key == "mbodywifi") return BODY_WIFI_ENABLED;
     if (key == PREFERENCE_BADMOTIVATOR_ENABLED) return AP_ENABLE_BADMOTIVATOR;
@@ -283,7 +291,7 @@ static bool isIntegerPrefKey(const String &key)
 
 static int defaultIntForPrefKey(const String &key)
 {
-    if (key == "mserial2") return MARC_SERIAL2_BAUD_RATE;
+    if (key == "mserial2") return defaultSerial2Baud();
     if (key == "msound") return MARC_SOUND_PLAYER;
     if (key == "msoundser") return MARC_SOUND_SERIAL;
     if (key == "mvolume") return MARC_SOUND_VOLUME;
@@ -1072,8 +1080,8 @@ static String buildI2CDiagnosticsJson(bool forceScan = false)
 
 static void scheduleReboot(uint32_t delayMs)
 {
-    rebootScheduled = true;
     rebootAtMs = millis() + delayMs;
+    rebootScheduled = true;
 }
 
 // ---------------------------------------------------------------
@@ -1177,7 +1185,7 @@ static String buildHealthJson()
     json += ",\"i2c_probe_failures\":" + String(i2cProbeFailures);
     json += ",\"cmd_queue\":{";
     json += "\"depth\":" + String(sMarcduinoQueueCount);
-    json += ",\"capacity\":" + String(SizeOfArray(sMarcduinoQueue));
+    json += ",\"capacity\":" + String(kMarcduinoQueueCapacity);
     json += ",\"queue_full_count\":" + String(sMarcduinoQueueFullCount);
     json += "}";
     // Body link status
@@ -1248,7 +1256,7 @@ static void initAsyncWeb()
         if (!validateMarcduinoCmd(request, cmd)) return;
         if (guardSleep(request, cmd.c_str())) return;
         logCapture.printf("[API] cmd=%s len=%u\n", cmd.c_str(), (unsigned int)cmd.length());
-        marcduinoIngressAdmit(kMarcduinoIngressWebApi, cmd.c_str());
+        if (!admitWebCommand(request, cmd.c_str())) return;
         broadcastState();
         request->send(200, "application/json", "{\"ok\":true}");
     });
@@ -1803,12 +1811,12 @@ static void initAsyncWeb()
         if (!parsePostParam(request, "state", state)) return;
         if (state == "on")
         {
-            marcduinoIngressAdmit(kMarcduinoIngressWebApi, "@APBMON");
+            if (!admitWebCommand(request, "@APBMON")) return;
             request->send(200, "application/json", "{\"ok\":true,\"state\":\"on\"}");
         }
         else if (state == "off")
         {
-            marcduinoIngressAdmit(kMarcduinoIngressWebApi, "@APBMOFF");
+            if (!admitWebCommand(request, "@APBMOFF")) return;
             request->send(200, "application/json", "{\"ok\":true,\"state\":\"off\"}");
         }
         else
@@ -1827,12 +1835,12 @@ static void initAsyncWeb()
         if (!parsePostParam(request, "state", state)) return;
         if (state == "on")
         {
-            marcduinoIngressAdmit(kMarcduinoIngressWebApi, "@APFS11000");
+            if (!admitWebCommand(request, "@APFS11000")) return;
             request->send(200, "application/json", "{\"ok\":true,\"state\":\"on\"}");
         }
         else if (state == "off")
         {
-            marcduinoIngressAdmit(kMarcduinoIngressWebApi, "@APFSOFF");
+            if (!admitWebCommand(request, "@APFSOFF")) return;
             request->send(200, "application/json", "{\"ok\":true,\"state\":\"off\"}");
         }
         else
@@ -1867,7 +1875,7 @@ static void initAsyncWeb()
             char duration[3];
             snprintf(duration, sizeof(duration), "%02u", durationSec);
             String cmd = "@APCB200" + String(duration); // seq*10000 + speed(0)*100 + seconds
-            marcduinoIngressAdmit(kMarcduinoIngressWebApi, cmd.c_str());
+            if (!admitWebCommand(request, cmd.c_str())) return;
             request->send(200, "application/json", "{\"ok\":true,\"action\":\"flicker\",\"duration\":" + String(durationSec) + "}");
         }
         else if (action == "disable")
@@ -1882,7 +1890,7 @@ static void initAsyncWeb()
             char duration[3];
             snprintf(duration, sizeof(duration), "%02u", durationSec);
             String cmd = "@APCB100" + String(duration); // seq*10000 + speed(0)*100 + seconds
-            marcduinoIngressAdmit(kMarcduinoIngressWebApi, cmd.c_str());
+            if (!admitWebCommand(request, cmd.c_str())) return;
             request->send(200, "application/json", "{\"ok\":true,\"action\":\"disable\",\"duration\":" + String(durationSec) + "}");
         }
         else
@@ -1917,7 +1925,7 @@ static void initAsyncWeb()
             char duration[3];
             snprintf(duration, sizeof(duration), "%02u", durationSec);
             String cmd = "@APDP200" + String(duration); // seq*10000 + speed(0)*100 + seconds
-            marcduinoIngressAdmit(kMarcduinoIngressWebApi, cmd.c_str());
+            if (!admitWebCommand(request, cmd.c_str())) return;
             request->send(200, "application/json", "{\"ok\":true,\"action\":\"flicker\",\"duration\":" + String(durationSec) + "}");
         }
         else if (action == "disable")
@@ -1932,7 +1940,7 @@ static void initAsyncWeb()
             char duration[3];
             snprintf(duration, sizeof(duration), "%02u", durationSec);
             String cmd = "@APDP100" + String(duration); // seq*10000 + speed(0)*100 + seconds
-            marcduinoIngressAdmit(kMarcduinoIngressWebApi, cmd.c_str());
+            if (!admitWebCommand(request, cmd.c_str())) return;
             request->send(200, "application/json", "{\"ok\":true,\"action\":\"disable\",\"duration\":" + String(durationSec) + "}");
         }
         else
@@ -2026,6 +2034,8 @@ static void initAsyncWeb()
             {
                 // First chunk — start the update
                 otaInProgress = true;
+                // An aborted upload never reaches the response handler
+                request->onDisconnect([]() { otaInProgress = false; });
                 otaUploadFailed = false;
                 otaUploadHttpStatus = 500;
                 otaUploadError = "";
@@ -2112,6 +2122,8 @@ static void initAsyncWeb()
             if (index == 0)
             {
                 otaInProgress = true;
+                // An aborted upload never reaches the response handler
+                request->onDisconnect([]() { otaInProgress = false; });
                 otaUploadFailed = false;
                 otaUploadHttpStatus = 500;
                 otaUploadError = "";
@@ -2175,6 +2187,16 @@ static void initAsyncWeb()
     logCapture.println("[AsyncWeb] Server started on port 80");
 }
 
+// Call from eventLoopTask whether or not WiFi is up, so a finished OTA always reboots
+static void asyncWebPollReboot()
+{
+    if (rebootScheduled && (int32_t)(millis() - rebootAtMs) >= 0)
+    {
+        rebootScheduled = false;
+        reboot();
+    }
+}
+
 // ---------------------------------------------------------------
 // Call from eventLoopTask to clean up dead WS clients and
 // broadcast new log lines
@@ -2182,13 +2204,6 @@ static void initAsyncWeb()
 static void asyncWebLoop()
 {
     ws.cleanupClients();
-
-    if (rebootScheduled && (int32_t)(millis() - rebootAtMs) >= 0)
-    {
-        rebootScheduled = false;
-        reboot();
-        return;
-    }
 
     if (ws.count() == 0)
         return;
