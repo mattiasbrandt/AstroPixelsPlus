@@ -42,7 +42,7 @@ including core commands and extended features.
 All commands follow the MarcDuino serial protocol and must be terminated with `\r`
 (carriage return). Commands can be delivered via:
 
-- **Serial2** — TTL header at 2400 baud (hardware Marcduino daisy-chain)
+- **Serial2** — TTL header, 9600 baud by default with the body link enabled, 2400 without it (hardware Marcduino daisy-chain)
 - **REST API** — `POST /api/cmd` with body `cmd=<command>`
 - **WebSocket** — `/ws` text frame
 
@@ -476,7 +476,7 @@ $42\r    → Play track 42
 
 | Command | Name | Description |
 |---------|------|-------------|
-| `:SE00\r` | Stop | Stop all sequences |
+| `:SE00\r` | Stop | Stop all sequences. Panels finish the move they are making, then servo power is released after 2 s; open panels are not closed (use `:CL00`) |
 | `:SE01\r` | Scream | Full scream sequence |
 | `:SE02\r` | Wave | Panel wave |
 | `:SE03\r` | Smirk Wave | Smirk wave combo |

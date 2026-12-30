@@ -80,7 +80,7 @@ Password: Astromech
 
 You can and should change this using the web interface. The default web address of the firmware is http://192.168.4.1
 
-The Serial2 TTL header is by default a Marcduino serial command receiver running at 2400 baud. It will forward any serial data to Serial (USB) at 115200 baud. Allowing you to daisy chain the AstroPixels board with other Marcduino compatible serial devices.
+The Serial2 TTL header is by default the body link to protoR2 at 9600 baud, and also accepts Marcduino commands. With the body link disabled it is a Marcduino serial command receiver at 2400 baud and echoes what it receives to Serial (USB, 115200 baud), and commands typed on USB are forwarded to Serial2 so you can daisy chain other Marcduino compatible devices. A baud rate or pass-through setting saved on the Setup page overrides these defaults.
 
 **********
 

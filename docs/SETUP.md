@@ -925,7 +925,7 @@ MARCDUINO_ACTION(AllLogicsNormal, @0T1, ({
 ```
 
 The macro registers the handler globally. Commands arrive via:
-- Serial2 (2400 baud, MarcDuino-compatible devices)
+- Serial2 (9600 baud by default with the body link enabled, 2400 without it)
 - USB Serial (115200 baud, for testing)
 - WiFi API (`POST /api/cmd`)
 - WebSocket (`/ws`)
@@ -1039,7 +1039,7 @@ Then restart the board. The SPIFFS filesystem must be uploaded separately from t
 
 **Checklist:**
 1. Commands must end with `\r` (carriage return), not `\n` or nothing
-2. Serial2 baud rate is **2400** — this is slower than most serial devices, verify your sender
+2. Serial2 defaults to **9600** baud with the body link enabled and **2400** without it — check the rate on the Setup page against your sender
 3. USB serial for testing is at **115200** baud
 4. Verify the command format: `:SE00`, `*ON01`, `@0T1`, `#APWIFI` (exact prefix required)
 

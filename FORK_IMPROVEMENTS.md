@@ -1082,6 +1082,25 @@ Hardware verification: a body-authored test sequence successfully drove red MARC
 
 ---
 
+## UART and Command Path Hardening (2026-12-30)
+
+Fixes from an independent review of the serial path.
+
+- **Stop stops.** `:SE00` had an empty handler, so a panel wave kept running. It now cancels the remaining steps, clears a stuck dome-sequence flag, and releases the servos after 2 s. It does not close open panels.
+- **Stop is never refused.** The queue keeps one entry for `:SE00` / `DM:STOP`, and both pass the sleep gate. REST routes answer 503 instead of `ok` when a command was not accepted.
+- **A silent DFPlayer cannot freeze the dome.** Waiting for a missing acknowledgement now ends after 500 ms.
+- **`DM:` aliases work.** All 23 (`DM:STOP`, `DM:WAVE`, ...) did nothing, because a handler cannot dispatch another command.
+- **Sleep and wake run both of their commands.** Only the last one ran, so wake skipped `:SE14` and sleep skipped `:SE10`. Neither is echoed to the body, which `#APSL` / `#APWU` already inform.
+- **Damaged serial lines are dropped whole.** The tail of an overlong line used to run as a command. USB lines ending in CR+LF no longer run twice.
+- **Malformed numbers are refused.** `:SM0,` no longer moves a servo to position 0. `#APZERO` and `#APRESTART` need an exact match, and `#AP*` commands are refused during OTA.
+- **Defaults fit the body link.** With the body link enabled, an unsaved Serial2 rate is 9600 baud and USB/WiFi pass-through is off. Pass-through sends whole lines. Saved preferences are unchanged.
+- **WiFi peer lookup** tries protoR2's real hostnames, `artoo` and `firebeetle2`, instead of `protoartoo`.
+- **OTA reboot** no longer waits for WiFi to come back.
+- **Diagnostics:** `/api/health` reports the UART rate, traffic, error counters and the longest main loop gap (`docs/REST_API.md`).
+- **Validation:** `software-verified` by `tools/test_marcduino_dispatch_host.py` for the command, serial, sleep and sound fixes. The defaults, hostname, OTA and health changes are build-checked only. `full-hardware-required`.
+
+---
+
 ## Dead-Code and Silent-Failure Cleanup (2026-11-17)
 
 An audit found UI controls and API routes that looked like they worked but did
