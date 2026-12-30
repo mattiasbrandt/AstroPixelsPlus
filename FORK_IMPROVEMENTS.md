@@ -1072,6 +1072,16 @@ Hardware verification: a body-authored test sequence successfully drove red MARC
 
 ---
 
+## Panel Bursts Move Every Panel (2026-12-30)
+
+- **Problem:** when several `:OPxx` / `:CLxx` commands were handled in one loop pass, only the last panel moved. Each handler stores its sequence in ReelTwo's one-slot `ServoSequencer`, and the next command replaced it before it started. Nothing was logged or counted. Dense body choreography such as `DM:CANTINA` (13 panel commands per beat) is exposed to this (issue #3).
+- **Fix:** `drainMarcduinoCommandQueue()` steps the servo sequencer after each command.
+- **Power:** a burst can now start every panel it names at once. The body project has recorded a dome brownout from a simultaneous ring-panel close, so space dense panel commands on the sending side.
+- **Docs:** `docs/HARDWARE_WIRING.md` now gives the body link rate as 9600 baud (it said 2400).
+- **Validation:** `software-verified` with `tools/test_marcduino_dispatch_host.py`, which now runs ReelTwo's real `ServoSequencer.h`. `full-hardware-required` for `DM:CANTINA` on the droid.
+
+---
+
 ## Dead-Code and Silent-Failure Cleanup (2026-11-17)
 
 An audit found UI controls and API routes that looked like they worked but did

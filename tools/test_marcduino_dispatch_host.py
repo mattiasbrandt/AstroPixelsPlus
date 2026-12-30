@@ -2,14 +2,15 @@
 """Host-compiled regression test for Marcduino command dispatch.
 
 Builds tools/host/marcduino_dispatch_harness.cpp against ReelTwo's real
-core/Animation.h and core/Marcduino.h from .pio/libdeps (run `make build`
-first) and the firmware's real IngressAnimationPlayer class and
+core/Animation.h, core/Marcduino.h and ServoSequencer.h from .pio/libdeps (run
+`make build` first) and the firmware's real IngressAnimationPlayer class and
 drainMarcduinoCommandQueue() body, then runs it.
 
 Guards queued dispatch against: a handler reading its Marcduino::getCommand()
 arguments after the drain buffer is gone; a burst where only the last command
-runs; and a DM:* dome sequence requested earlier in a burst starting after (and
-overriding) a later command such as :SE00.
+runs; a burst of panel commands where only the last panel moves; and a DM:* dome
+sequence requested earlier in a burst starting after (and overriding) a later
+command such as :SE00.
 """
 
 from __future__ import annotations
@@ -57,6 +58,9 @@ class MarcduinoDispatchHostTest(unittest.TestCase):
             (tmp_path / "firmware_player_class.inc").write_text(player_class, encoding="utf-8")
             (tmp_path / "firmware_drain.inc").write_text(drain, encoding="utf-8")
             (tmp_path / "firmware_dome_dispatch.inc").write_text(dome_dispatch, encoding="utf-8")
+            # Copied so that its #include "ServoDispatch.h" finds the shim, not the
+            # real header next to it.
+            shutil.copy(REELTWO_SRC / "ServoSequencer.h", tmp_path)
             binary = tmp_path / "harness"
             build = subprocess.run(
                 [
