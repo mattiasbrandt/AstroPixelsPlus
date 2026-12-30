@@ -188,7 +188,7 @@ public:
             case kDisabled:
                 break;
             case kDFMini:
-                fDFMini.play(filenum);
+                readyDFMini().play(filenum);
                 break;
             case kMP3Trigger:
                 // send a 't'nnn number where nnn=file number
@@ -303,7 +303,7 @@ public:
             case kDisabled:
                 break;
             case kDFMini:
-                fDFMini.stop();
+                readyDFMini().stop();
                 break;
             case kMP3Trigger:
                 playSound(0, MP3_EMPTY_SOUND);
@@ -389,7 +389,7 @@ public:
             case kDisabled:
                 break;
             case kDFMini:
-                fDFMini.volume(ceil(volume * DF_VOLUME_MAX));
+                readyDFMini().volume(ceil(volume * DF_VOLUME_MAX));
                 break;
             case kMP3Trigger:
                 sendMP3(MP3_VOLUME_CMD);
@@ -416,6 +416,8 @@ public:
                 break;
             case kDFMini:
                 fStream = &stream;
+                fDFMini._isSending = false;
+                fDFLastSendMs = millis();
                 if (!fDFMini.begin(stream))
                 {
                     DEBUG_PRINTLN("Unable to begin:");
@@ -424,7 +426,7 @@ public:
                     DEBUG_PRINTLN("2.Reboot!");
                     return false;
                 }
-                fDFMini.EQ(DFPLAYER_EQ_NORMAL);
+                readyDFMini().EQ(DFPLAYER_EQ_NORMAL);
                 break;
             case kMP3Trigger:
                 fStream = &stream;
@@ -573,7 +575,23 @@ public:
     }
 
 private:
+    // DFRobot's driver waits for the previous command's ACK before it sends, and
+    // that wait never ends if the ACK is lost while an unread notification is
+    // pending. Give up 500 ms (the driver's own timeout) after the previous command.
+    DFRobotDFPlayerMini &readyDFMini()
+    {
+        while (fDFMini._isSending && millis() - fDFLastSendMs < 500)
+        {
+            fDFMini.available();
+            delay(1);
+        }
+        fDFMini._isSending = false;
+        fDFLastSendMs = millis();
+        return fDFMini;
+    }
+
     DFRobotDFPlayerMini fDFMini;
+    uint32_t fDFLastSendMs = 0;
     Stream* fStream = nullptr;
     float fVolume = 0.5;
     Module fModule = kDisabled;
