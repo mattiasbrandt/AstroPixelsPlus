@@ -75,20 +75,22 @@ after the drain and override the later `:SE00` or a later multi-step sequence.
 `MarcduinoSerial` path. The legacy `MarcduinoSerial`
 path already behaved this way (one line per tick, own buffer).
 
-Panel handlers have a second one-slot stage. `:OPxx` / `:CLxx` call
-`ServoSequencer::play()`, which stores the sequence, replacing any other, and
-moves nothing until the sequencer's next `animate()`. The drain therefore also
-calls `servoSequencer.animate()` after each command. Without it, when several
-panel commands were handled in one loop pass, only the last panel moved, while the
-log still showed `[dispatch]` for all of them and `queue_full_count` stayed 0
-(issue #3). A sequence step that is not yet due is left alone, so multi-step sequences
-keep their timing. A new panel sequence still replaces the remaining steps of a
-running one, as before.
+Panel handlers have a second one-slot stage. `ServoSequencer::play()` stores a
+sequence, replacing any other, and moves nothing until the sequencer's next
+`animate()`. When several `:OPxx` / `:CLxx` commands were handled in one loop pass,
+only the last panel moved, while the log showed `[dispatch]` for all of them and
+`queue_full_count` stayed 0 (issue #3). Single-step open and close handlers now
+use `movePanels()` (`MarcduinoPanel.h`), which starts the move and commits its target
+pulse at once. Multi-step sequences (`:OF`, `:SE`, waves) still start on the
+normal tick, so one that is replaced in the same pass moves nothing. A new panel
+command still replaces the remaining steps of a running sequence.
 
 `tools/test_marcduino_dispatch_host.py` compiles the real drain and ReelTwo's
-real dispatch and servo-sequencer code on the host and checks queued single
-commands, queued bursts, a `DM:CANTINA` panel beat, `DM:*` ordering against a
-later `:SE00` or multi-step sequence, and the legacy serial path.
+real dispatch code on the host and checks queued single commands, queued
+bursts, `DM:*` ordering against a later `:SE00` or multi-step sequence, and the
+legacy serial path. A second harness runs the real panel handlers through
+ReelTwo's servo sequencer and PCA9685 driver and checks the pulses sent for
+`DM:CANTINA` bursts, pre-emption, and a loop stall right after a command.
 
 ## Open Question: Echo Suppression Scope
 

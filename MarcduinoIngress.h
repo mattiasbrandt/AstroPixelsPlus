@@ -295,11 +295,6 @@ static void drainMarcduinoCommandQueue()
         dispatchPendingDomeAnimation();
         if (player.hasUnstartedAnimation())
             player.animate();
-
-        // A panel handler's ServoSequencer::play() only stores its sequence,
-        // replacing any other. Start it now, or the next panel command in this
-        // drain discards it and that panel never moves.
-        servoSequencer.animate();
     }
 }
 

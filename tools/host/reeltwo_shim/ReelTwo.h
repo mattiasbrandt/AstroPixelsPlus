@@ -15,3 +15,20 @@ typedef const __FlashStringHelper *PROGMEMString;
 unsigned long millis();
 class Stream { public: virtual ~Stream() {} virtual int available() = 0; virtual int read() = 0; virtual size_t write(const uint8_t *, size_t) { return 0; } };
 class HardwareSerial : public Stream {};
+
+// Arduino pieces used by ReelTwo's servo headers and MarcduinoPanel.h.
+#include <algorithm>
+#include <cmath>
+using std::max;
+using std::min;
+typedef uint8_t byte;
+#define pgm_read_byte(p) (*(const uint8_t *)(p))
+#define pgm_read_word(p) (*(const uint16_t *)(p))
+#define pgm_read_dword(p) (*(const uint32_t *)(p))
+#define HIGH 1
+#define LOW 0
+#define OUTPUT 1
+inline void pinMode(int, int) {}
+inline void digitalWrite(int, int) {}
+inline void delay(unsigned long) {}
+inline long random(long lo, long) { return lo; }
