@@ -37,7 +37,7 @@ static uint32_t sBodyLastMdnsResolveMs = 0;
 static IPAddress sBodyPeerIp(0, 0, 0, 0);
 static BodyLinkPeerSource sBodyPeerSource = BODY_LINK_PEER_NONE;
 
-static void marcduinoIngressAdmit(const MarcduinoIngressSource &source, const char *cmd);
+static bool marcduinoIngressAdmit(const MarcduinoIngressSource &source, const char *cmd);
 
 static bool bodyLinkIpKnown(const IPAddress &ip)
 {
@@ -215,7 +215,13 @@ static void bodyLinkResolvePeer()
         return;
 
     sBodyLastMdnsResolveMs = now;
-    IPAddress ip = MDNS.queryHost("protoartoo");
+    // protoR2's default hostnames, one per body board (WIFI_MDNS_HOST in its config.h).
+    // A renamed droid needs the manual peer IP, or is learned from its first packet.
+    static const char *const kBodyHostnames[] = { "artoo", "firebeetle2" };
+    static uint8_t sNextHostname = 0;
+    const char *hostname = kBodyHostnames[sNextHostname];
+    sNextHostname = (sNextHostname + 1) % SizeOfArray(kBodyHostnames);
+    IPAddress ip = MDNS.queryHost(hostname);
     if (bodyLinkIpKnown(ip))
     {
         bodyLinkSetPeer(ip, BODY_LINK_PEER_MDNS);

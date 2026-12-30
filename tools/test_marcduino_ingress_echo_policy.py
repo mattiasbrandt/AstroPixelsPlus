@@ -38,7 +38,7 @@ class MarcduinoIngressEchoPolicyTests(unittest.TestCase):
     def test_admission_computes_queue_suppression_from_source_metadata(self) -> None:
         header = read("MarcduinoIngress.h")
         admit = re.search(
-            r"static void marcduinoIngressAdmit\(const MarcduinoIngressSource &source, const char \*cmd\)\s*\{"
+            r"static bool marcduinoIngressAdmit\(const MarcduinoIngressSource &source, const char \*cmd\)\s*\{"
             r"(.*?)\n\}\n\nstatic void drainMarcduinoCommandQueue",
             header,
             re.S,

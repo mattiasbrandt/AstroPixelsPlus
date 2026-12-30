@@ -101,6 +101,7 @@ static bool applyPanelCalibrationToMask(uint32_t mask, bool setOpen, bool setClo
 static bool movePanelMaskToValue(uint32_t mask, uint16_t rawValue)
 {
     bool moved = false;
+    cancelPanelRelease(mask);
     for (uint16_t i = 0; i < servoDispatch.getNumServos(); i++)
     {
         uint32_t group = servoDispatch.getGroup(i);
@@ -183,9 +184,25 @@ MARCDUINO_ACTION(SwapPanelOpenClosedCalibration, #SW, ({
     }
 }))
 
+// Starts a single-step panel move now instead of on the next loop pass.
+// ServoSequencer holds one sequence and play() replaces it, so without this only
+// the last of several panel commands handled in one pass would move. Ticking the
+// dispatcher commits the target pulse: until then only the current position has
+// been written, and ReelTwo cuts an untimed move's PWM after 200 ms, so a loop
+// stall would lose the move. Longer sequences must stay on the normal tick, or one
+// that the next command replaces would leave its first step's panels open.
+static void movePanels(const ServoStep (&singleStep)[1], uint32_t group,
+                       uint16_t minMs = 0, uint16_t maxMs = 0,
+                       Easing::Method onEasing = nullptr, Easing::Method offEasing = nullptr)
+{
+    SEQUENCE_PLAY_ONCE_VARSPEED_EASING(servoSequencer, singleStep, group, minMs, maxMs, onEasing, offEasing);
+    servoSequencer.animate();
+    servoDispatch.animate();
+}
+
 MARCDUINO_ACTION(CloseAllPanels, :CL00, ({
     Marcduino::processCommand(player, "@4S3");
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllClose, ALL_DOME_PANELS_MASK);
+    movePanels(SeqPanelAllClose, ALL_DOME_PANELS_MASK);
     schedulePanelRelease(ALL_DOME_PANELS_MASK);
 }))
 
@@ -193,7 +210,7 @@ MARCDUINO_ACTION(CloseAllPanels, :CL00, ({
 
 MARCDUINO_ACTION(OpenAllPanels, :OP00, ({
     cancelPanelRelease();
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpen, ALL_DOME_PANELS_MASK);
+    movePanels(SeqPanelAllOpen, ALL_DOME_PANELS_MASK);
 }))
 
 ////////////////
@@ -561,7 +578,7 @@ MARCDUINO_ACTION(OpenPanelGroupDynamic, :OP$, ({
         cancelPanelRelease(group);
         Easing::Method onEasing = Easing::getEasingMethod(args[2]);
         Easing::Method offEasing = Easing::getEasingMethod(args[3]);
-        SEQUENCE_PLAY_ONCE_VARSPEED_EASING(servoSequencer, SeqPanelAllOpen, group, args[0], args[1], onEasing, offEasing);
+        movePanels(SeqPanelAllOpen, group, args[0], args[1], onEasing, offEasing);
     }
 }))
 
@@ -586,7 +603,7 @@ MARCDUINO_ACTION(ClosePanelGroupDynamic, :CL$, ({
         // servoDispatch.setServosEasingMethod(TOP_PIE_PANEL, Easing::BounceEaseOut);
         // servoDispatch.moveServosToPulse(TOP_PIE_PANEL, 0, 1000, 1850);
         // servoDispatch.moveServosToPulse(group, args[0], args[1], args[2], args[3]);
-        SEQUENCE_PLAY_ONCE_VARSPEED_EASING(servoSequencer, SeqPanelAllClose, group, args[0], args[1], onEasing, offEasing);
+        movePanels(SeqPanelAllClose, group, args[0], args[1], onEasing, offEasing);
         // Scale release delay by the off-speed so a slow close doesn't get cut short.
         // Default args[1]=50 → 1500ms; args[1]=200 → 2000ms; capped floor at 1500ms.
         schedulePanelRelease(group, min(max((uint32_t)args[1] * 10u, (uint32_t)1500u), (uint32_t)30000u));
@@ -603,13 +620,13 @@ MARCDUINO_ACTION(ClosePanelGroupDynamic, :CL$, ({
 MARCDUINO_ACTION(OpenTopPanels, :OP14, ({
     // target 14 = PIE_PANEL | TOP_PIE_PANEL (all pie panels, including PP3)
     cancelPanelRelease(PIE_PANEL | TOP_PIE_PANEL);
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpen, PIE_PANEL | TOP_PIE_PANEL);
+    movePanels(SeqPanelAllOpen, PIE_PANEL | TOP_PIE_PANEL);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(CloseTopPanels, :CL14, ({
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllClose, PIE_PANEL | TOP_PIE_PANEL);
+    movePanels(SeqPanelAllClose, PIE_PANEL | TOP_PIE_PANEL);
     schedulePanelRelease(PIE_PANEL | TOP_PIE_PANEL);
 }))
 
@@ -625,13 +642,13 @@ MARCDUINO_ACTION(FlutterTopPanels, :OF14, ({
 MARCDUINO_ACTION(OpenBottomPanels, :OP15, ({
     // target 15 = DOME_PANELS_MASK (all ring panels: small + medium + big)
     cancelPanelRelease(DOME_PANELS_MASK);
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpen, DOME_PANELS_MASK);
+    movePanels(SeqPanelAllOpen, DOME_PANELS_MASK);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(CloseBottomPanels, :CL15, ({
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllClose, DOME_PANELS_MASK);
+    movePanels(SeqPanelAllClose, DOME_PANELS_MASK);
     schedulePanelRelease(DOME_PANELS_MASK);
 }))
 
@@ -646,28 +663,28 @@ MARCDUINO_ACTION(FlutterBottomPanels, :OF15, ({
 
 MARCDUINO_ACTION(OpenPanel1, :OP01, ({
     cancelPanelRelease(PANEL_P1);
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpen, PANEL_P1);
+    movePanels(SeqPanelAllOpen, PANEL_P1);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(OpenPanel2, :OP02, ({
     cancelPanelRelease(PANEL_P2);
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpen, PANEL_P2);
+    movePanels(SeqPanelAllOpen, PANEL_P2);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(OpenPanel3, :OP03, ({
     cancelPanelRelease(PANEL_P3);
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpen, PANEL_P3);
+    movePanels(SeqPanelAllOpen, PANEL_P3);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(OpenPanel4, :OP04, ({
     cancelPanelRelease(PANEL_P4);
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpen, PANEL_P4);
+    movePanels(SeqPanelAllOpen, PANEL_P4);
 }))
 
 ////////////////
@@ -686,76 +703,76 @@ MARCDUINO_ACTION(OpenPanel6, :OP06, ({
 
 MARCDUINO_ACTION(OpenPanel7, :OP07, ({
     cancelPanelRelease(PANEL_P7);
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpen, PANEL_P7);
+    movePanels(SeqPanelAllOpen, PANEL_P7);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(OpenPanelPP1, :OP08, ({
     cancelPanelRelease(PANEL_PP1);
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpen, PANEL_PP1);
+    movePanels(SeqPanelAllOpen, PANEL_PP1);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(OpenPanelPP2, :OP09, ({
     cancelPanelRelease(PANEL_PP2);
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpen, PANEL_PP2);
+    movePanels(SeqPanelAllOpen, PANEL_PP2);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(OpenPanelPP4, :OP10, ({
     cancelPanelRelease(PANEL_PP4);
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpen, PANEL_PP4);
+    movePanels(SeqPanelAllOpen, PANEL_PP4);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(OpenPanel11, :OP11, ({
     cancelPanelRelease(PANEL_P11);
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpen, PANEL_P11);
+    movePanels(SeqPanelAllOpen, PANEL_P11);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(OpenPanelPP6, :OP12, ({
     cancelPanelRelease(PANEL_PP6);
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpen, PANEL_PP6);
+    movePanels(SeqPanelAllOpen, PANEL_PP6);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(OpenPanel13, :OP13, ({
     cancelPanelRelease(PANEL_P13);
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpen, PANEL_P13);
+    movePanels(SeqPanelAllOpen, PANEL_P13);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(ClosePanel1, :CL01, ({
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllClose, PANEL_P1);
+    movePanels(SeqPanelAllClose, PANEL_P1);
     schedulePanelRelease(PANEL_P1);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(ClosePanel2, :CL02, ({
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllClose, PANEL_P2);
+    movePanels(SeqPanelAllClose, PANEL_P2);
     schedulePanelRelease(PANEL_P2);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(ClosePanel3, :CL03, ({
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllClose, PANEL_P3);
+    movePanels(SeqPanelAllClose, PANEL_P3);
     schedulePanelRelease(PANEL_P3);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(ClosePanel4, :CL04, ({
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllClose, PANEL_P4);
+    movePanels(SeqPanelAllClose, PANEL_P4);
     schedulePanelRelease(PANEL_P4);
 }))
 
@@ -774,49 +791,49 @@ MARCDUINO_ACTION(ClosePanel6, :CL06, ({
 ////////////////
 
 MARCDUINO_ACTION(ClosePanel7, :CL07, ({
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllClose, PANEL_P7);
+    movePanels(SeqPanelAllClose, PANEL_P7);
     schedulePanelRelease(PANEL_P7);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(ClosePanelPP1, :CL08, ({
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllClose, PANEL_PP1);
+    movePanels(SeqPanelAllClose, PANEL_PP1);
     schedulePanelRelease(PANEL_PP1);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(ClosePanelPP2, :CL09, ({
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllClose, PANEL_PP2);
+    movePanels(SeqPanelAllClose, PANEL_PP2);
     schedulePanelRelease(PANEL_PP2);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(ClosePanelPP4, :CL10, ({
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllClose, PANEL_PP4);
+    movePanels(SeqPanelAllClose, PANEL_PP4);
     schedulePanelRelease(PANEL_PP4);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(ClosePanel11, :CL11, ({
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllClose, PANEL_P11);
+    movePanels(SeqPanelAllClose, PANEL_P11);
     schedulePanelRelease(PANEL_P11);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(ClosePanelPP6, :CL12, ({
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllClose, PANEL_PP6);
+    movePanels(SeqPanelAllClose, PANEL_PP6);
     schedulePanelRelease(PANEL_PP6);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(ClosePanel13, :CL13, ({
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllClose, PANEL_P13);
+    movePanels(SeqPanelAllClose, PANEL_P13);
     schedulePanelRelease(PANEL_P13);
 }))
 
@@ -913,83 +930,83 @@ MARCDUINO_ACTION(FlutterPanel13, :OF13, ({
 
 MARCDUINO_ACTION(OpenPiePanel1, :OPP1, ({
     cancelPanelRelease(PANEL_PP1);
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpen, PANEL_PP1);
+    movePanels(SeqPanelAllOpen, PANEL_PP1);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(OpenPiePanel2, :OPP2, ({
     cancelPanelRelease(PANEL_PP2);
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpen, PANEL_PP2);
+    movePanels(SeqPanelAllOpen, PANEL_PP2);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(OpenPiePanel3, :OPP3, ({
     cancelPanelRelease(PANEL_PP3);
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpen, PANEL_PP3);
+    movePanels(SeqPanelAllOpen, PANEL_PP3);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(OpenPiePanel4, :OPP4, ({
     cancelPanelRelease(PANEL_PP4);
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpen, PANEL_PP4);
+    movePanels(SeqPanelAllOpen, PANEL_PP4);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(OpenPiePanel5, :OPP5, ({
     cancelPanelRelease(PANEL_PP5);
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpen, PANEL_PP5);
+    movePanels(SeqPanelAllOpen, PANEL_PP5);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(OpenPiePanel6, :OPP6, ({
     cancelPanelRelease(PANEL_PP6);
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllOpen, PANEL_PP6);
+    movePanels(SeqPanelAllOpen, PANEL_PP6);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(ClosePiePanel1, :CLP1, ({
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllClose, PANEL_PP1);
+    movePanels(SeqPanelAllClose, PANEL_PP1);
     schedulePanelRelease(PANEL_PP1);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(ClosePiePanel2, :CLP2, ({
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllClose, PANEL_PP2);
+    movePanels(SeqPanelAllClose, PANEL_PP2);
     schedulePanelRelease(PANEL_PP2);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(ClosePiePanel3, :CLP3, ({
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllClose, PANEL_PP3);
+    movePanels(SeqPanelAllClose, PANEL_PP3);
     schedulePanelRelease(PANEL_PP3);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(ClosePiePanel4, :CLP4, ({
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllClose, PANEL_PP4);
+    movePanels(SeqPanelAllClose, PANEL_PP4);
     schedulePanelRelease(PANEL_PP4);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(ClosePiePanel5, :CLP5, ({
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllClose, PANEL_PP5);
+    movePanels(SeqPanelAllClose, PANEL_PP5);
     schedulePanelRelease(PANEL_PP5);
 }))
 
 ////////////////
 
 MARCDUINO_ACTION(ClosePiePanel6, :CLP6, ({
-    SEQUENCE_PLAY_ONCE(servoSequencer, SeqPanelAllClose, PANEL_PP6);
+    movePanels(SeqPanelAllClose, PANEL_PP6);
     schedulePanelRelease(PANEL_PP6);
 }))
 

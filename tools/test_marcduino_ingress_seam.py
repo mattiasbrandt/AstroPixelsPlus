@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ADMIT_START = (
-    "static void marcduinoIngressAdmit(const MarcduinoIngressSource &source, const char *cmd)\n"
+    "static bool marcduinoIngressAdmit(const MarcduinoIngressSource &source, const char *cmd)\n"
     "{"
 )
 
@@ -126,7 +126,7 @@ class MarcduinoIngressSeamTests(unittest.TestCase):
         enqueue_index = admit.index("enqueueMarcduinoCommand(label, cmd")
         for call in bypasses:
             self.assertLess(admit.index(call), enqueue_index)
-            self.assertIn(f"if ({call})\n        return;", admit)
+            self.assertIn(f"if ({call})\n        return true;", admit)
 
     def test_calibration_lifetime_safety_lives_in_ingress_not_async_routes(self) -> None:
         header = read("MarcduinoIngress.h")
@@ -135,7 +135,7 @@ class MarcduinoIngressSeamTests(unittest.TestCase):
         calibration = block_between(
             header,
             "static bool marcduinoIngressHandlePanelCalibrationCommand",
-            "static void marcduinoIngressAdmit",
+            "static bool marcduinoIngressAdmit",
         )
         for command in [":MV", "#SO", "#SC", "#SW"]:
             self.assertIn(command, calibration)
@@ -158,7 +158,7 @@ class MarcduinoIngressSeamTests(unittest.TestCase):
             "static bool dequeueMarcduinoCommand",
         )
 
-        self.assertIn("static PendingMarcduinoCommand sMarcduinoQueue[8];", header)
+        self.assertIn("static const uint8_t kMarcduinoQueueCapacity = 8;", header)
         self.assertIn("char cmd[CONSOLE_BUFFER_SIZE];", header)
         self.assertIn("strlcpy(entry.cmd, cmd, sizeof(entry.cmd));", enqueue)
         self.assertIn("sMarcduinoQueueFullCount++;", enqueue)
@@ -190,20 +190,20 @@ class MarcduinoIngressSeamTests(unittest.TestCase):
         )
         heartbeat = block_between(
             body_serial,
-            'if (strcmp(sBuf, "#PAHB") == 0)',
+            'if (strcmp(line, "#PAHB") == 0)',
             "else",
         )
         command = block_between(
             body_serial,
             "bodyLinkMarkUartActivity(now);",
-            "sBufLen = 0;",
+            "\n}\n",
         )
 
         self.assertNotIn("marcduinoIngressAdmit", heartbeat)
-        self.assertIn("marcduinoIngressAdmit(kMarcduinoIngressBodyLinkUart, sBuf);", command)
+        self.assertIn("marcduinoIngressAdmit(kMarcduinoIngressBodyLinkUart, line);", command)
         self.assertLess(
-            command.index("marcduinoIngressAdmit(kMarcduinoIngressBodyLinkUart, sBuf);"),
-            command.index("drainMarcduinoCommandQueue();"),
+            command.index("marcduinoIngressAdmit(kMarcduinoIngressBodyLinkUart, line);"),
+            command.rindex("drainMarcduinoCommandQueue();"),
         )
 
 

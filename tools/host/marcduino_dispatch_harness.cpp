@@ -18,6 +18,7 @@
 
 static unsigned long sNow = 0;
 unsigned long millis() { return sNow; }
+void delay(unsigned long) {}
 
 struct LogCaptureStub
 {
@@ -41,6 +42,7 @@ static bool dequeueMarcduinoCommand(char *source, size_t sourceSize, char *cmd, 
 
 static bool dome_seqRunning = false;
 static AnimationStep dome_pendingAnim = nullptr;
+static const char *dome_pendingCommand = nullptr;
 
 // Real firmware code, in the same order as AstroPixelsPlus.ino.
 #include "firmware_player_class.inc"

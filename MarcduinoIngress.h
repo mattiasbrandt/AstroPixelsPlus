@@ -87,7 +87,8 @@ static bool marcduinoIngressSuppressesBodyLinkEgress(const MarcduinoIngressSourc
     return source.suppressBodyLinkEgress;
 }
 
-static void marcduinoIngressAdmit(const MarcduinoIngressSource &source, const char *cmd);
+// Returns false when the command was not accepted and will not run.
+static bool marcduinoIngressAdmit(const MarcduinoIngressSource &source, const char *cmd);
 static bool enqueueMarcduinoCommand(const char *source, const char *cmd, bool suppressBodyLinkEgress = false);
 static void drainMarcduinoCommandQueue();
 
@@ -105,19 +106,27 @@ struct PendingMarcduinoCommand
 };
 
 static portMUX_TYPE sMarcduinoQueueMux = portMUX_INITIALIZER_UNLOCKED;
-static PendingMarcduinoCommand sMarcduinoQueue[8];
+static const uint8_t kMarcduinoQueueCapacity = 8;
+// Plus one entry only a stop command may take, so a full queue cannot refuse it.
+static PendingMarcduinoCommand sMarcduinoQueue[kMarcduinoQueueCapacity + 1];
 static volatile uint8_t sMarcduinoQueueHead = 0;
 static volatile uint8_t sMarcduinoQueueTail = 0;
 static volatile uint8_t sMarcduinoQueueCount = 0;
 static uint32_t sMarcduinoQueueFullCount = 0;
 
+static bool isStopCommand(const char *cmd)
+{
+    return strcmp(cmd, ":SE00") == 0 || strcmp(cmd, "DM:STOP") == 0;
+}
+
 static bool enqueueMarcduinoCommand(const char *source, const char *cmd, bool suppressBodyLinkEgress)
 {
     if (cmd == nullptr || cmd[0] == '\0') return false;
 
+    bool isStop = isStopCommand(cmd);
     bool queued = false;
     portENTER_CRITICAL(&sMarcduinoQueueMux);
-    if (sMarcduinoQueueCount < SizeOfArray(sMarcduinoQueue))
+    if (sMarcduinoQueueCount < (isStop ? SizeOfArray(sMarcduinoQueue) : kMarcduinoQueueCapacity))
     {
         PendingMarcduinoCommand &entry = sMarcduinoQueue[sMarcduinoQueueTail];
         strlcpy(entry.source, source ? source : "unknown", sizeof(entry.source));
@@ -126,6 +135,10 @@ static bool enqueueMarcduinoCommand(const char *source, const char *cmd, bool su
         sMarcduinoQueueTail = (sMarcduinoQueueTail + 1) % SizeOfArray(sMarcduinoQueue);
         sMarcduinoQueueCount++;
         queued = true;
+    }
+    else if (isStop)
+    {
+        queued = true;   // the reserved entry is taken: a stop is already last in line
     }
     portEXIT_CRITICAL(&sMarcduinoQueueMux);
 
@@ -236,32 +249,40 @@ static bool marcduinoIngressHandlePanelCalibrationCommand(const char *cmd)
     return false;
 }
 
-static void marcduinoIngressAdmit(const MarcduinoIngressSource &source, const char *cmd)
+static bool marcduinoIngressAdmit(const MarcduinoIngressSource &source, const char *cmd)
 {
-    if (cmd == nullptr || cmd[0] == '\0') return;
+    if (cmd == nullptr || cmd[0] == '\0') return false;
 
     const char *label = marcduinoIngressSourceLabel(source);
     if (shouldBlockCommandDuringSleep(cmd))
     {
         logCapture.printf("[CMD][%s][sleep-blocked] %s\n", label, cmd);
-        return;
+        return false;
+    }
+    if (shouldBlockCommandDuringOta(cmd))
+    {
+        logCapture.printf("[CMD][%s][ota-blocked] %s\n", label, cmd);
+        return false;
     }
     if (shouldDropDuplicateMoodReset(cmd))
     {
         logCapture.printf("[CMD][%s][mood-duplicate-dropped] %s\n", label, cmd);
-        return;
+        return true;
     }
     logCapture.printf("[CMD][%s] %s\n", label, cmd);
     if (handleImmediateServoMoveCommand(label, cmd))
-        return;
+        return true;
     if (applyDomeVisualPresetCommand(label, cmd))
-        return;
+        return true;
     if (applyDomeVisualAuthoringCommand(label, cmd))
-        return;
+        return true;
     if (marcduinoIngressHandlePanelCalibrationCommand(cmd))
-        return;
+        return true;
 
-    enqueueMarcduinoCommand(label, cmd, marcduinoIngressSuppressesBodyLinkEgress(source));
+    bool queued = enqueueMarcduinoCommand(label, cmd, marcduinoIngressSuppressesBodyLinkEgress(source));
+    if (!queued && isMoodResetCommand(cmd))
+        sLastMoodResetCmd[0] = '\0';   // it never ran, so a retry is not a duplicate
+    return queued;
 }
 
 static void drainMarcduinoCommandQueue()

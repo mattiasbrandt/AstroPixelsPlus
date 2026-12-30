@@ -44,7 +44,7 @@ COMMAND_LITERAL_RE = re.compile(
     r"""(['"])((?:[:*@$][A-Z0-9]|#[A-Z]{2}|[A-Z]{2}:)[^'"\s<>\\]*)\1(\s*\+)?"""
 )
 HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{3,8}$")
-ADMIT_LITERAL_RE = re.compile(r'marcduinoIngressAdmit\([^,]+,\s*"([^"]+)"\)')
+ADMIT_LITERAL_RE = re.compile(r'(?:marcduinoIngressAdmit|admitWebCommand)\([^,]+,\s*"([^"]+)"\)')
 ROUTE_STRING_CMD_RE = re.compile(r'String cmd = "([^"]+)"\s*\+')
 
 

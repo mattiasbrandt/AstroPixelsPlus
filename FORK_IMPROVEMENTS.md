@@ -60,7 +60,7 @@ Added runtime soft sleep state tracking in firmware (`sleepMode`, `sleepSinceMs`
 - `POST /api/sleep` to enter quiet low-activity profile
 - `POST /api/wake` to restore active profile
 
-Sleep entry uses existing Marcduino/ReelTwo command patterns: `:SE10` (quiet reset), `*ST00` (disable holo twitch), `@0T15` (logic lights-out). Wake exit restores active baseline using `:SE14` (awake+ profile). While in sleep mode, incoming Marcduino commands are gated (blocked) except wake-profile commands.
+Sleep entry uses existing Marcduino/ReelTwo command patterns: `:SE10` (quiet reset), `*ST00` (disable holo twitch), `@0T15` (logic lights-out). Wake exit restores the mood from before sleep, or one chosen while asleep or waking up (`:SE14`, awake+, if none was ever set). While in sleep mode, incoming Marcduino commands are gated (blocked) except wake-profile commands.
 
 ### Body Controller Link (protoR2link — UART + WiFi fallback)
 
@@ -1069,6 +1069,37 @@ Added typed visual commands for the body sequence editor so operators can create
 These commands are visual-only: they do not move panels, play audio, forward `DM:*`, or start dome-owned sequence state. Invalid combinations are logged and ignored safely. `/api/health` reports the last applied logic/text/holo authoring command plus apply/reject counters, giving the body/editor a machine-readable way to confirm what the dome accepted.
 
 Hardware verification: a body-authored test sequence successfully drove red MARCH logics, a two-line FLD text message, and red holo flashes over the normal body-to-dome link, then restored normal visuals with `DV:RESET_VISUALS`. The dome stayed healthy with no command queue overflow or rejected visual commands.
+
+---
+
+## Panel Bursts Move Every Panel (2026-12-30)
+
+- **Problem:** when several `:OPxx` / `:CLxx` commands were handled in one loop pass, only the last panel moved. Each handler stores its sequence in ReelTwo's one-slot `ServoSequencer`, and the next command replaced it before it started. Nothing was logged or counted. Dense body choreography such as `DM:CANTINA` (13 panel commands per beat) is exposed to this (issue #3).
+- **Fix:** single-step open/close handlers start their move and commit its target pulse immediately (`movePanels()` in `MarcduinoPanel.h`). Multi-step sequences keep the normal tick, so pre-emption is unchanged.
+- **Power:** a burst can now start every panel it names at once. The body project has recorded a dome brownout from a simultaneous ring-panel close, so space dense panel commands on the sending side.
+- **Docs:** `docs/HARDWARE_WIRING.md` now gives the body link rate as 9600 baud (it said 2400).
+- **Validation:** `software-verified` with `tools/test_marcduino_dispatch_host.py`, which now runs the real panel handlers through ReelTwo's servo sequencer and PCA9685 driver. `full-hardware-required` for `DM:CANTINA` on the droid.
+
+---
+
+## UART and Command Path Hardening (2026-12-30)
+
+Fixes from an independent review of the serial path.
+
+- **Stop stops.** `:SE00` had an empty handler, so a panel wave kept running. It now freezes every panel, including moves still waiting on a start delay, ends the dome sequence, and releases the servos after 2 s. It does not close open panels.
+- **A pending power release spares panels that move again.** Releases were tracked by group bits, and each panel is in two groups, so `:OP02` shortly after `:CL00` could lose servo power mid-move. They are now tracked per servo.
+- **Stop is never refused.** The queue keeps one entry for `:SE00` / `DM:STOP`, and both pass the sleep gate. REST routes answer 503 instead of `ok` when a command was not accepted.
+- **A silent DFPlayer cannot freeze the dome.** Waiting for a missing acknowledgement now ends after 500 ms.
+- **`DM:` aliases work.** All 23 (`DM:STOP`, `DM:WAVE`, ...) did nothing, because a handler cannot dispatch another command.
+- **Sleep and wake run both of their commands.** Only the last one ran, so wake skipped `:SE14` and sleep skipped `:SE10`. Neither is echoed to the body, which `#APSL` / `#APWU` already inform. Wake restores the mood the droid had, so dome and body still agree.
+- **Damaged serial lines are dropped whole.** The tail of an overlong line used to run as a command. USB lines ending in CR+LF no longer run twice.
+- **Malformed numbers are refused.** `:SM0,` no longer moves a servo to position 0. `#APZERO` and `#APRESTART` need an exact match, and `#AP*` commands are refused during OTA.
+- **Defaults fit the body link.** With the body link enabled, an unsaved Serial2 rate is 9600 baud and USB/WiFi pass-through is off. Pass-through sends whole lines. Saved preferences are unchanged.
+- **WiFi peer lookup** tries protoR2's real hostnames, `artoo` and `firebeetle2`, instead of `protoartoo`.
+- **`DM:RANDOM` and `DM:DISCO`** no longer start after a stop sent behind them, and `DM:DISCO` no longer tells the body it has finished as soon as it starts.
+- **OTA reboot** no longer waits for WiFi to come back, and an aborted upload no longer blocks the next one.
+- **Diagnostics:** `/api/health` reports the UART rate, traffic, error counters and the longest main loop gap (`docs/REST_API.md`).
+- **Validation:** `software-verified` by `tools/test_marcduino_dispatch_host.py` for the command, serial, sleep and sound fixes. The release fix in four dome sequences, the defaults, hostname, OTA and health changes are build-checked only. `full-hardware-required`.
 
 ---
 

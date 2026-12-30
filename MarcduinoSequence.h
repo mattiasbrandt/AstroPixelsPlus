@@ -1,6 +1,10 @@
 ////////////////
 
+static void stopActiveSequences();
+static void endDomeSequenceIfRunning();
+
 MARCDUINO_ACTION(StopSequence, :SE00, ({
+    stopActiveSequences();
 }))
 
 ////////////////
@@ -186,6 +190,7 @@ MARCDUINO_ANIMATION(DiscoSequence, :SE09)
         "DP10000\n"), 45000)
     DO_RESET({
         resetSequence();
+        endDomeSequenceIfRunning();   // started by DM:DISCO
     })
     DO_END()
 }

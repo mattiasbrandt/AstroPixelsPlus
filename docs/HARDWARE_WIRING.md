@@ -469,14 +469,9 @@ AstroPixels Board (dome)               Slip Ring              Body Controller (p
 
 ### Baud rate
 
-Serial2 runs at **2400 baud** — the standard Marcduino baud rate. This is set in firmware at boot:
+The body link runs at **9600 baud**, the rate protoR2 opens its dome UART with. The dome reads its Serial2 rate from the `mserial2` preference at boot. If that preference has never been saved, the firmware uses 9600 baud while the body link is enabled, and 2400, the standard Marcduino rate, otherwise.
 
-```cpp
-#define COMMAND_BAUD_RATE 2400
-Serial2.begin(COMMAND_BAUD_RATE, SERIAL_8N1, SERIAL2_RX_PIN, SERIAL2_TX_PIN);
-```
-
-Both dome and body must use 2400 baud on this link. Do not change this value without matching the body firmware.
+A saved rate always wins. If it is not 9600, set the Serial2 **Baud Rate** to 9600 on the Setup page, save, and reboot the dome. `/api/health` reports the rate in use as `body_link.uart.baud`.
 
 ---
 
@@ -499,11 +494,12 @@ Both dome and body must use 2400 baud on this link. Do not change this value wit
 2. Verify TX/RX cross-connect — swap if unsure (dome `T`/`R` pins to slip ring, body UART TX/RX from slip ring).
 3. Check `mbodylink` preference on Setup page is enabled.
 4. Open serial monitor on dome (115200 baud) — you should see `[BodyLink] UART heartbeat received` within a few seconds of powering the body.
-5. If no heartbeat: verify body firmware is sending `#PAHB` on its Serial2 TX at 2400 baud.
+5. If no heartbeat: verify body firmware is sending `#PAHB` on its dome UART TX at 9600 baud, and that `/api/health` on the dome reports `body_link.uart.baud` as 9600.
+6. Read the other `body_link.uart` counters: `rx_bytes` staying at 0 means nothing arrives; rising `frame_errors` means a baud mismatch or a noisy line.
 
 **Body link shows "Connected (UART)" but commands are not received by body:**
 1. A known issue: if the body is also emitting UART probes on a separate GPIO that routes back to the dome Serial2 RX, the dome may register a UART heartbeat and route all `sendBodyCommand()` calls to UART. Verify the body is not sending probes on a GPIO that arrives at the dome before WiFi is established. See `bodyLinkActiveTransport()` in `BodyLinkWiFi.h`.
-2. Confirm the body is listening on its Serial2 RX at 2400 baud for the dome's outgoing commands.
+2. Confirm the body is listening on its dome UART RX at 9600 baud for the dome's outgoing commands.
 
 **Link works but drops intermittently:**
 1. Check slip ring contact quality — rotate the dome manually while monitoring the serial log for heartbeat gaps.

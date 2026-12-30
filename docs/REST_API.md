@@ -124,6 +124,22 @@ curl http://192.168.1.100/api/health
 }
 ```
 
+The response also reports command and serial link health. All counters start at boot:
+
+| Field | Meaning |
+|---|---|
+| `cmd_queue.queue_full_count` | Commands dropped because the queue was full |
+| `body_link.uart.baud` | Rate Serial2 was opened with (0 = not opened) |
+| `body_link.uart.rx_bytes`, `rx_lines` | Traffic read by the body link (stays 0 with the body link disabled) |
+| `body_link.uart.rejected_lines` | Lines discarded for being over 64 bytes or containing a NUL |
+| `body_link.uart.max_backlog` | Most bytes found waiting at once; the receive buffer holds 256 |
+| `body_link.uart.frame_errors`, `parity_errors`, `breaks` | Errors on the wire: baud mismatch, noise, disconnects |
+| `body_link.uart.fifo_overflows`, `buffer_full` | Bytes lost because the firmware read too late |
+| `loop.max_gap_ms`, `max_gap_at_ms` | Longest time between two main loop passes, and the uptime when it happened. Sound module start-up is not counted |
+
+A command endpoint answers HTTP 503 when the command was not accepted, for example
+because the queue is full. The command did not run; send it again.
+
 #### GET /api/diag/i2c
 
 I2C bus diagnostics and device scan.
