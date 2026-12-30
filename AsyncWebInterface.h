@@ -1201,7 +1201,20 @@ static String buildHealthJson()
     json += ",\"uart_hb_age_ms\":" + String(bodyLinkUartHeartbeatAgeMs());
     json += ",\"wifi_hb_age_ms\":" + String(bodyLinkWifiHeartbeatAgeMs());
     json += ",\"peer_source\":\"" + String(bodyLinkGetPeerSource()) + "\"";
-    json += "}";
+    json += ",\"uart\":{";
+    json += "\"baud\":" + String(sBodyUart.baud);
+    json += ",\"rx_bytes\":" + String(sBodyUart.rxBytes);
+    json += ",\"rx_lines\":" + String(sBodyUart.rxLines);
+    json += ",\"rejected_lines\":" + String(sBodyUartReader.rejectedCount());
+    json += ",\"max_backlog\":" + String(sBodyUart.maxBacklog);
+    json += ",\"frame_errors\":" + String(sBodyUart.frameErrors);
+    json += ",\"parity_errors\":" + String(sBodyUart.parityErrors);
+    json += ",\"breaks\":" + String(sBodyUart.breaks);
+    json += ",\"fifo_overflows\":" + String(sBodyUart.fifoOverflows);
+    json += ",\"buffer_full\":" + String(sBodyUart.bufferFull);
+    json += "}}";
+    json += ",\"loop\":{\"max_gap_ms\":" + String(sMaxLoopGapMs);
+    json += ",\"max_gap_at_ms\":" + String(sMaxLoopGapAtMs) + "}";
 
     // Gadget status
     json += ",\"gadgets\":{";

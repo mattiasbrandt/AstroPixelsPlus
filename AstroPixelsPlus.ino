@@ -804,7 +804,25 @@ static uint32_t sBodyLastSeenMs  = 0;   // millis() when last #PAHB received (0=
 static uint32_t sBodyHeartbeatRx = 0;   // count of #PAHB frames received from body
 static uint32_t sBodyLastTxMs    = 0;   // millis() of last #APHB sent
 static bool sSuppressBodyLinkEgress = false;
+
+// Serial2 receive diagnostics, reported by /api/health
+struct BodyUartStats
+{
+    uint32_t baud = 0;         // rate Serial2 was opened with; 0 = not opened
+    uint32_t rxBytes = 0;
+    uint32_t rxLines = 0;
+    uint32_t maxBacklog = 0;   // most bytes found waiting at one service
+    // Written by the UART event task
+    volatile uint32_t frameErrors = 0;
+    volatile uint32_t parityErrors = 0;
+    volatile uint32_t breaks = 0;
+    volatile uint32_t fifoOverflows = 0;
+    volatile uint32_t bufferFull = 0;
+};
+static BodyUartStats sBodyUart;
 static SerialLineReader<65> sBodyUartReader;
+static uint32_t sMaxLoopGapMs = 0;     // longest time between two mainLoop() starts
+static uint32_t sMaxLoopGapAtMs = 0;
 static uint32_t sLastMoodResetMs = 0;
 static char sLastMoodResetCmd[6] = "";
 static char sCurrentMoodCmd[6] = "";
@@ -978,6 +996,19 @@ static void writeSerial2Line(const char *cmd)
         COMMAND_SERIAL.write((const uint8_t *)line, length);
 }
 
+static void countBodyUartError(hardwareSerial_error_t error)
+{
+    switch (error)
+    {
+    case UART_FRAME_ERROR: sBodyUart.frameErrors++; break;
+    case UART_PARITY_ERROR: sBodyUart.parityErrors++; break;
+    case UART_BREAK_ERROR: sBodyUart.breaks++; break;
+    case UART_FIFO_OVF_ERROR: sBodyUart.fifoOverflows++; break;
+    case UART_BUFFER_FULL_ERROR: sBodyUart.bufferFull++; break;
+    default: break;
+    }
+}
+
 static void sendBodyCommand(const char* cmd)
 {
     if (cmd == nullptr || *cmd == '\0') return;
@@ -1011,12 +1042,18 @@ static void handleBodySerial()
     }
     if (!sBodyLinkEnabled) return;
 
+    uint32_t backlog = COMMAND_SERIAL.available();
+    if (backlog > sBodyUart.maxBacklog)
+        sBodyUart.maxBacklog = backlog;
+
     while (COMMAND_SERIAL.available())
     {
+        sBodyUart.rxBytes++;
         if (!sBodyUartReader.push((char)COMMAND_SERIAL.read()))
             continue;
 
         const char *line = sBodyUartReader.line();
+        sBodyUart.rxLines++;
         uint32_t now = millis();
         if (strcmp(line, "#PAHB") == 0)
         {
@@ -1275,7 +1312,9 @@ void setup()
 
     if (serial2Enabled)
     {
-        COMMAND_SERIAL.begin(preferences.getInt(PREFERENCE_MARCSERIAL2, defaultSerial2Baud()), SERIAL_8N1, SERIAL2_RX_PIN, SERIAL2_TX_PIN);
+        sBodyUart.baud = preferences.getInt(PREFERENCE_MARCSERIAL2, defaultSerial2Baud());
+        COMMAND_SERIAL.onReceiveError(countBodyUartError);
+        COMMAND_SERIAL.begin(sBodyUart.baud, SERIAL_8N1, SERIAL2_RX_PIN, SERIAL2_TX_PIN);
         if (bodyLinkEnabled)
         {
             // Body link enabled — disable Reeltwo stream handling to prevent race conditions
@@ -2052,8 +2091,21 @@ static void cancelPanelRelease(uint32_t mask)
 
 ////////////////
 
+static void trackLoopGap()
+{
+    static uint32_t sLastLoopMs = 0;
+    uint32_t now = millis();
+    if (sLastLoopMs != 0 && now - sLastLoopMs > sMaxLoopGapMs)
+    {
+        sMaxLoopGapMs = now - sLastLoopMs;
+        sMaxLoopGapAtMs = now;
+    }
+    sLastLoopMs = now;
+}
+
 void mainLoop()
 {
+    trackLoopGap();
     drainMarcduinoCommandQueue();
     AnimatedEvent::process();
 

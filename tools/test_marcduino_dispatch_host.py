@@ -148,7 +148,7 @@ class MarcduinoDispatchHostTest(unittest.TestCase):
             ),
             "SerialLineReader.h": (ROOT / "SerialLineReader.h").read_text(encoding="utf-8"),
             "firmware_uart_state.inc": extract(
-                self.ino, "static SerialLineReader<65>", "sBodyUartReader;\n"
+                self.ino, "struct BodyUartStats\n{", "static SerialLineReader<65> sBodyUartReader;\n"
             ),
             "firmware_mood.inc": extract(self.ino, "static bool isMoodResetCommand(", "\n}\n")
             + extract(self.ino, "static bool shouldDropDuplicateMoodReset(", "\n}\n"),
